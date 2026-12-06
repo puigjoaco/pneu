@@ -1,6 +1,6 @@
 # Pneu desktop core
 
-`pneud` 2.2.2 is the Linux, macOS and Windows daemon; `pneu-sim` is a legacy
+`pneud` 2.3.0 is the Linux, macOS and Windows daemon; `pneu-sim` is a legacy
 phone transport simulator. Shared syntax and framing live in `pneu-proto`;
 the [wire protocol](../docs/PROTOCOL.md) defines mesh negotiation and delivery.
 Nothing in this directory installs automatically.
@@ -18,7 +18,8 @@ Rust 1.93+ and Qt 6 development tools (`QMAKE=qmake6`). On macOS 15.4+,
 window. Apple Silicon is tested; see the [macOS guide](../docs/macos.md) for
 requirements, Open at login, native clipboard, notifications and camera pairing.
 Windows uses a native tray, clipboard and toasts with a Slint/winit window. It
-works from source and as a sideloaded MSIX; the Microsoft Store listing is coming.
+is in the [Microsoft Store](https://apps.microsoft.com/detail/9N48FLMGSDDV) and
+also works from source and as a sideloaded MSIX.
 See the [Windows guide](../docs/windows.md) for the MSVC toolchain, packaging,
 StartupTask and native testing.
 
@@ -86,10 +87,19 @@ pneud send --to FIRST_DEVICE_ID --to SECOND_DEVICE_ID /absolute/path/to/file
 pneud operation-status OPERATION_ID
 ```
 
-Without `--to`, `pneud send FILE...` follows the desktop's recipient-picker and
-offline-queue settings. Explicit targets can queue while offline. Files are
-snapshotted into a durable per-recipient outbox, with frozen pairing identities;
-reconnects retry the same bytes and IDs. Clipboard sends require live sessions.
+Without `--to`, `pneud send PATH...` follows the desktop's recipient-picker and
+offline-queue settings. Explicit targets can queue while offline. One command
+takes 1 to 128 files or folders; put `--` before a path starting with `-`. Files
+are snapshotted into a durable per-recipient outbox, with frozen pairing
+identities; reconnects retry the same bytes and IDs. Folders are sent in place
+from a frozen manifest; a file that changes after preparing fails the folder and
+the receiver purges its partial copy. Clipboard sends require live sessions.
+
+When both ends advertise `file_resume_v1`, an interrupted file or folder resumes
+from the receiver's durable offset instead of byte zero. The desktop keeps
+partial receives per pairing binding for 24 hours after their last progress,
+within 16 GiB, 64 partials and 8 per peer; unpairing, a rebinding or the wall
+clock moving back more than an hour discards them.
 
 The simulator persists its identity, PC binding, pending pairing attempt, pause
 state and last assigned clipboard timestamp. Text timestamps increase across
@@ -120,6 +130,71 @@ Turn on **SMS messages** under Android Settings → Send automatically and allow
 
 SMS notices always show, even when **Show notifications** for received files is off. Detected one-time codes are masked; **Copy codes to clipboard** (on by default) copies only the code. **Copy Code** and **Copy Text** retry explicitly. Secret copies set the platform's history exclusion markers, are never forwarded by Pneu, and clear after 60 seconds only while the same copy still owns the clipboard. On macOS this is best-effort: a change-count re-check immediately precedes clearing, but AppKit cannot make those two operations atomic. A newer clipboard change wins over an arriving code. Automatic copy skips locked sessions. Linux queries logind, then the session screensaver; macOS checks the console lock property and Windows checks the input desktop. If a lock query is unavailable, the approved fallback permits copying. Clipboard managers must honor the platform markers to exclude history.
 
+### Codes for local agents
+
+`agent_sms_codes` (off by default; there is no UI toggle) lets scripts and sign-in agents read detected codes with `pneud sms-code`, even while the screen is locked and regardless of **Copy codes to clipboard**. Turn it on with `pneud set agent_sms_codes true` (or edit `config.toml` and run `pneud reload`); `pneud set KEY VALUE` changes any setting `set_setting` accepts. Only codes that arrive while the setting is on are kept, only from phones allowed to send SMS to this computer, in memory only, for two minutes after they reach this computer. Unpairing, removing a device in setup or turning the setting off drops them.
+
+```sh
+pneud sms-code --since "$(python3 -c 'import time;print(int(time.time()*1000))')" --wait 120 --sender Google --json
+```
+
+- `--since UNIX_MS` (required): only codes that reached this computer at or after this time, by this computer's clock.
+- `--wait SECS`: how long to wait for one (default 120, at most 300, `0` doesn't wait). It returns as soon as a match arrives.
+- `--sender TEXT`: case-insensitive substring of the SMS sender.
+- `--json`: print `{"code":…,"sender":…,"received_at":…,"count":…}`, where `count` is the number of distinct matching codes; otherwise only the code is printed.
+
+The newest matching code wins and reading doesn't consume it. Exit codes: `0` found, `2` bad flags, `3` setting off (also if it's turned off while waiting), `4` timed out, `5` pneud not running, `1` other errors. While it's on, any process running as this user can read codes received in the last two minutes.
+
+## Phone battery, Ring and notifications
+
+These need a mesh link to a phone; all state is RAM-only and belongs to the
+live connection. The tray/menu bar and device page show each phone's battery
+level and charging state (**Show battery level** on the phone); a sample older
+than ten minutes or a disconnect clears it. **Ring Phone** and **Stop Ringing**
+appear when the phone advertises `ring_v1`; any connected computer can stop it.
+If a start gets no state reply within five seconds, Pneu reports that the phone
+didn't respond, in the window or as a notification.
+
+Notification mirroring is opt-in on the phone, per computer and per app. Each
+mirrored notification shows as a native notification with the app name, title,
+text and icon; phone updates replace it and removals withdraw it. A disconnect
+or the phone's clear withdraws every mirrored notification, and the session's
+cached icons are deleted. Nothing is queued or saved.
+
+## CLI and configuration
+
+The CLI subcommands are `run`, `window`, `status`, `send`, `operation-status`,
+`pair`, `close-pairing`, `join`, `join-status`, `join-confirm`, `join-cancel`,
+`unpair DEVICE`, `clipboard DEVICE TEXT`, `discard-clipboard DEVICE`,
+`set KEY VALUE`, `reload` and `sms-code`; `pneud --help` prints them.
+`pneud login-item` is macOS-only (see the [macOS guide](../docs/macos.md)).
+`ui-window`, `clipboard-helper`, `uninstall-owned`, `pasteboard-read`,
+`clipboard-read` and `-Embedding` are internal entry points.
+
+`config.toml` accepts these keys; `pneud set` accepts each of them except a
+changed `port` and saves the file. `set` parses `true`/`on` and `false`/`off` as booleans and digits as
+numbers; `name`, `save_path` and `clipboard_mode` always take text.
+
+| Key | Default |
+|---|---|
+| `name` | This computer's name |
+| `clipboard_mode` | `automatic` (`manual`, `off`) |
+| `choose_devices_each_time` | `false` |
+| `queue_offline` | `false` |
+| `save_to_folder` | `true` |
+| `save_path` | Linux `Pneu` in the XDG pictures folder; macOS `~/Downloads/Pneu`; Windows `Downloads\Pneu` |
+| `notification_preview` | `true` |
+| `copy_image_to_clipboard` | `true` |
+| `copy_sms_codes` | `true` |
+| `agent_sms_codes` | `false` |
+| `open_in_viewer` | `false` |
+| `clipboard_sync_to_phone` | `true`; follows `clipboard_mode` (`off` ⇔ `false`) |
+| `clipboard_include_images` | `true` |
+| `clipboard_history` | `false` |
+| `port` | `47821`; `set` and `reload` reject a change, so restart pneud |
+| `cache_retention_days` | `1` |
+| `max_file_bytes` | 64 GiB (the protocol maximum) |
+
 ## UI API
 
 Construct `Arc<Core>` with `Paths`, `Config`, and `Arc<dyn PcActions>`, then call
@@ -140,7 +215,7 @@ integration tests. The executable binds dual-stack `[::]:47821` by default.
 - `config()` returns the current configuration. `update_config(Config)` validates,
   writes it durably, and applies toggles. Port changes are rejected with
   "changing the port takes effect after restarting pneud"; edit the configuration
-  file and restart for a new port. `pneud reload` applies other edited settings.
+  file and restart for a new port. `pneud reload` applies other edited settings while `port` is unchanged.
   The configured port is available to IPC immediately after Core construction.
 - `send_clipboard(Id, String)` sends text to that device's current authenticated
   session and returns its operation ID. `share_clipboard(Targets)` reads the
