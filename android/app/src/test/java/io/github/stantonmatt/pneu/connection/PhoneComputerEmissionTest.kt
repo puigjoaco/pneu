@@ -76,7 +76,7 @@ class PhoneComputerEmissionTest {
             val binding=requireNotNull(DeliveryBinding.from(prefs.read()))
             connection.field("socket",wire);connection.field("ready",true)
             connection.field("admissionSession","session");connection.field("authenticatedBinding",binding)
-            connection.field("capabilities",setOf("mesh",CAP_BATTERY,CAP_RING))
+            connection.field("capabilities",setOf("mesh",CAP_BATTERY,CAP_RING,CAP_ALERT))
             connection.field("activeEndpoint",Endpoint("127.0.0.1",1234))
             body(graph,connection,binding.copy(sessionId="session"),wire)
         } finally {
@@ -103,6 +103,19 @@ class PhoneComputerEmissionTest {
                 assertTrue(current.paused);assertFalse(current.showBatteryLevel);assertFalse(current.allowRinging)
             } finally {wire.release.countDown()}
             assertTrue(writer.await())
+        }
+    }
+    @Test fun delayedAlertSnapshotsAreRebuiltFromDurableState()=runBlocking(Dispatchers.IO) {
+        fixture {app,connection,binding,wire->
+            val row=io.github.stantonmatt.pneu.data.AgentAlert().apply {
+                id="01".repeat(16);peerId=binding.pcId;state="done";stateSeq=2
+                observedRevision=1000;payload=json("created" to 1000).toString()
+            }
+            app.database.agentAlerts().save(row)
+            val stale=Frame.Control(Type.ALERT_STATE,json("id" to row.id,"created" to 1000,"seq" to 1,"state" to "ringing"))
+            assertTrue(connection.sendPhone(stale,binding))
+            val sent=Protocol.read(wire.bytes.toByteArray().inputStream()) as Frame.Control
+            assertEquals("done",sent.body["state"].asString);assertEquals(2,sent.body["seq"].asInt)
         }
     }
     @Test fun stalledBatteryWriteDoesNotBlockPrivacyControls()=runBlocking(Dispatchers.IO) {stalledWriter(Type.BATTERY_STATE)}

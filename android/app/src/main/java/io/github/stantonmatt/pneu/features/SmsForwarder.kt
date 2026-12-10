@@ -111,6 +111,6 @@ class SmsReceiver:BroadcastReceiver() {
 internal object SmsReceiveCapabilities {
     fun smsOnly(mobile:Boolean,mobileAllowed:Boolean)=mobile && !mobileAllowed
     fun forRoute(mobile:Boolean,mobileAllowed:Boolean,allowRinging:Boolean=true):List<String> =
-        if(smsOnly(mobile,mobileAllowed))listOf("mesh",CAP_SMS,"setup") + if(allowRinging)listOf(CAP_RING) else emptyList()
+        if(smsOnly(mobile,mobileAllowed))listOf("mesh",CAP_SMS,"setup",CAP_ALERT) + if(allowRinging)listOf(CAP_RING) else emptyList()
         else phoneComputerCapabilities(allowRinging) + CAP_SMS
 }

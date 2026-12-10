@@ -17,7 +17,7 @@ const RESPONSE_PAGE_BYTES: usize = 1024 * 1024;
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     task::JoinSet,
 };
 #[cfg(unix)]
@@ -54,6 +54,9 @@ fn check_client(stream: &ServerStream) -> Result<()> {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
+    AgentAlert {alert:pneu_proto::AgentAlert,wait_secs:u64},
+    AgentAlertWithdraw {id:Id},
+    AgentAlertStatus {id:Id,wait_secs:u64},
     Ring {
         device: pneu_proto::Id,
         connection: u64,
@@ -526,6 +529,17 @@ async fn handle(core: Arc<Core>, stream: ServerStream) -> Result<()> {
         Command::DismissTransfer{operation,artifact}=>{core.dismiss_transfer_artifact(operation,artifact).await?;serde_json::Value::Null},
         Command::CancelTransfer{operation,artifact,device}=>{core.cancel_transfer_artifact(operation,artifact,device).await?;serde_json::Value::Null},
         Command::RetryTransfer{operation,artifact,device}=>{core.retry_transfer_artifact(operation,artifact,device).await?;serde_json::Value::Null},
+        Command::AgentAlert {alert,wait_secs}=>{
+            ensure!(wait_secs<=300,"wait exceeds 300 seconds");
+            let _permit=if wait_secs>0 {Some(ALERT_WAITERS.try_acquire().context("too many alert waiters")?)}else{None};let id=alert.id.clone();
+            let result=core.agent_alert(alert).await?;
+            if wait_secs>0 {tokio::select! {result=core.agent_alert_wait(id,wait_secs)=>result?,_=stream.read_u8()=>return Err(anyhow::anyhow!("alert client disconnected"))}}else{result}
+        },
+        Command::AgentAlertWithdraw {id}=>core.agent_alert_withdraw(id).await?,
+        Command::AgentAlertStatus {id,wait_secs}=>if wait_secs==0 {core.agent_alert_status(id).await?}else{
+            let _permit=ALERT_WAITERS.try_acquire().context("too many alert waiters")?;
+            tokio::select! {result=core.agent_alert_wait(id,wait_secs)=>result?,_=stream.read_u8()=>return Err(anyhow::anyhow!("alert client disconnected"))}
+        },
         Command::Ring {device,connection,action}=>{core.ring_phone(device,connection,action)?;serde_json::Value::Null},
         Command::ShowClipboardHistory=>{core.request_history_window();serde_json::Value::Null},
         Command::CopyClipboardHistory{id}=>{core.copy_clipboard_history(id).await?;serde_json::Value::Null},
@@ -1830,5 +1844,49 @@ mod agent_cli_tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+    }
+}
+
+static ALERT_WAITERS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(8);
+pub const ALERT_USAGE:&str="pneud alert --project NAME --line1 TEXT [--line2 TEXT] [--emoji EMOJI] [--thread NAME] [--thread-ref REF] [--suggest TEXT] [--due YYYY-MM-DD] [--id ID] [--wait[=SECONDS]] [--json]\npneud alert --withdraw ID [--json]\npneud alert --status ID [--wait[=SECONDS]] [--json] (alert_v1)";
+fn parse_alert_args(args:&[String])->Result<(Command,bool,u64)> {
+    use std::collections::HashMap;
+    let mut fields=HashMap::new();let mut json=false;let mut wait=0;let mut i=0;
+    while i<args.len() {let arg=&args[i];i+=1;
+        if arg=="--json" {ensure!(!json,"duplicate --json");json=true;continue;}
+        if arg=="--wait" || arg.starts_with("--wait=") {wait=if arg=="--wait"{300}else{arg[7..].parse()?};ensure!((1..=300).contains(&wait),"wait must be 1..300 seconds");continue;}
+        ensure!(["--project","--line1","--line2","--emoji","--thread","--thread-ref","--suggest","--due","--id","--withdraw","--status"].contains(&arg.as_str()),"unknown alert option {arg}");
+        let value=args.get(i).context("missing option value")?.clone();i+=1;ensure!(fields.insert(arg.clone(),value).is_none(),"duplicate {arg}");
+    }
+    for key in ["--withdraw","--status"] {if let Some(id)=fields.remove(key) {ensure!(fields.is_empty(),"cannot combine {key} with alert content");ensure!(key!="--withdraw" || wait==0,"cannot combine --withdraw with --wait");let id=Id::new(id)?;return Ok((if key=="--withdraw"{Command::AgentAlertWithdraw{id}}else{Command::AgentAlertStatus{id,wait_secs:wait}},json,wait));}}
+    let now=crate::now_ms();let alert=pneu_proto::AgentAlert {
+        id:Id::new(fields.remove("--id").unwrap_or_else(||crate::random_hex(16)))?,op:"show".into(),
+        project:fields.remove("--project").context("--project required")?,line1:fields.remove("--line1").context("--line1 required")?,
+        emoji:fields.remove("--emoji"),thread:fields.remove("--thread"),thread_ref:fields.remove("--thread-ref"),line2:fields.remove("--line2"),suggest:fields.remove("--suggest"),due:fields.remove("--due"),created:now,expiry:now+43_200_000,
+    };
+    ensure!(!alert.line1.contains(['\n','\r']) && alert.line2.as_ref().is_none_or(|s|!s.contains(['\n','\r'])),"at most two lines");
+    ensure!(alert.line1.chars().count()<=120 && alert.line2.as_ref().is_none_or(|s|s.chars().count()<=120),"line too long (max 120 characters)");
+    alert.validate()?;Ok((Command::AgentAlert{alert,wait_secs:wait},json,wait))
+}
+pub async fn alert_cli(path:&Path,args:&[String],out:&mut impl std::io::Write,err:&mut impl std::io::Write)->i32 {
+    if args==["--help"] || args==["help"] {let _=writeln!(out,"{ALERT_USAGE}");return 0;}
+    let (command,json,wait)=match parse_alert_args(args) {Ok(p)=>p,Err(e)=>{let _=writeln!(err,"pneud alert: {e}\n{ALERT_USAGE}");return 2;}};
+    match request_connected(command,connect(path),Duration::from_secs(wait+30)).await {
+        Ok(v)=>{let result=if json {writeln!(out,"{v}")}else if wait>0 || args.iter().any(|a|a=="--status") {writeln!(out,"{} {}{}",v["id"].as_str().unwrap_or(""),v["state"].as_str().unwrap_or(""),if v.get("until").is_some(){format!("({})",v["until"])}else if let Some(day)=v["day"].as_str(){format!("({day})")}else{String::new()})}else{writeln!(out,"{}",v["id"].as_str().unwrap_or(""))};if result.is_err(){1}else if v["status"]=="timeout"{4}else{0}},
+        Err(e)=>{let _=writeln!(err,"pneud alert: {e:#}");if e.is::<Unreachable>(){5}else{1}}
+    }
+}
+
+#[cfg(test)]
+mod agent_alert_cli_tests {
+    use super::*;
+    fn args(values:&[&str])->Vec<String>{values.iter().map(|s|s.to_string()).collect()}
+    #[test]
+    fn agent_alert_cli_flags_and_limits() {
+        let (command,json,wait)=parse_alert_args(&args(&["--project","Demo","--line1","Review needed","--thread-ref","opaque","--wait=30","--json"])).unwrap();
+        assert!(json);assert_eq!(wait,30);assert!(matches!(command,Command::AgentAlert {alert,..} if alert.thread_ref.as_deref()==Some("opaque") && alert.expiry-alert.created==43_200_000));
+        for values in [vec!["--project","Demo"],vec!["--project","Demo","--line1","a\nb"],vec!["--withdraw","bad"],vec!["--withdraw","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--wait=30"],vec!["--status","aa","--project","Demo"],vec!["--project","Demo","--line1","a","--wait=301"]]{assert!(parse_alert_args(&args(&values)).is_err());}
+        assert!(parse_alert_args(&args(&["--project","Demo","--line1",&"😀".repeat(120)])).is_ok());
+        assert!(parse_alert_args(&args(&["--project","Demo","--line1",&"x".repeat(121)])).is_err());
     }
 }

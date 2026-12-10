@@ -366,10 +366,9 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
     private fun networkAllowed(p: Prefs, network:RoutePolicy.Active=RoutePolicy.active(cm)): Boolean {
         if(!localNetworkGranted()) {state.update {it.copy(status="Local network access is off")};return false}
         if (!network.available) { state.update { it.copy(status="No network") }; return false }
-        if (network.mobile && !p.mobile && !p.sms) { state.update { it.copy(status="Waiting for Wi-Fi") }; return false }
         return true
     }
-    private fun endpointAllowed(p: Prefs,endpoint: Endpoint,network:RoutePolicy.Active=RoutePolicy.active(cm))=networkAllowed(p,network) && !p.deliveryReset && DeliveryPolicy.transport(endpoint.tailscale,p.wifi,p.tailscale,network.connectivity,p.mobile || p.sms)
+    private fun endpointAllowed(p: Prefs,endpoint: Endpoint,network:RoutePolicy.Active=RoutePolicy.active(cm))=networkAllowed(p,network) && !p.deliveryReset && DeliveryPolicy.transport(endpoint.tailscale,p.wifi,p.tailscale,network.connectivity,true)
     private fun contentEndpointAllowed(p:Prefs,endpoint:Endpoint,network:RoutePolicy.Active=RoutePolicy.active(cm))=endpointAllowed(p,endpoint,network) && (!network.mobile || p.mobile)
     private suspend fun <T> phase(ssl:SSLSocket,timeout:Long,body:suspend ()->T):T=coroutineScope {
         val deadline=launch(Dispatchers.Default) {delay(timeout);closeSocket(ssl)}
@@ -507,6 +506,12 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
         val network = RoutePolicy.active(cm)
         state.value = LinkState("Connected", network.label(endpoint.tailscale), if (attempt != null) "Paired with ${attempt.invitation.name}" else "",cellular=network.mobile,pairingPin=if(attempt!=null)attempt.invitation.fingerprint else "",pairingGeneration=sessionBinding.generation,capabilities=capabilities)
         val phoneAuthority=requireNotNull(freezeSession(sessionBinding))
+        val alertNegotiated=mesh && CAP_ALERT in capabilities
+        val alertSender=if(alertNegotiated)launch {
+            app.agentAlerts.records.collect {rows->
+                for(row in rows.filter {it.peerId==sessionBinding.pcId})sendPhoneState(phoneAuthority,Frame.Control(Type.ALERT_STATE,app.agentAlerts.wireState(row)))
+            }
+        }else null
         val ringNegotiated=mesh && CAP_RING in capabilities && p.allowRinging
         // An SMS-only session must not carry phone state over mobile data.
         val batterySender=if(mesh && CAP_BATTERY in capabilities && !smsOnlyRoute)launch {
@@ -964,6 +969,14 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                         else app.forgetBinding(boundPeer,sessionBinding.phoneId,internalOutcome=sessionOutcome,remoteUnpair=true)
                         throw RemoteError("closing")
                     }
+                    Type.ALERT -> {
+                        if(!alertNegotiated)throw RemoteError("unexpected_message")
+                        val row=app.withBinding(sessionBinding) {
+                            if(!ownsSession(phoneAuthority))throw RemoteError("closing")
+                            app.agentAlerts.receive(sessionBinding.pcId,hello.body["name"].asString,frame.body)
+                        } ?: throw RemoteError("closing")
+                        sendPhoneState(phoneAuthority,Frame.Control(Type.ALERT_STATE,app.agentAlerts.wireState(row)))
+                    }
                     Type.RING -> {
                         if(!ringNegotiated) {
                             send(Frame.Control(Type.ERROR,json("code" to "unexpected_message")))
@@ -983,7 +996,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                     else -> { send(Frame.Control(Type.ERROR, json("code" to "unexpected_message"))); throw RemoteError("unexpected_message") }
                 }
             }
-        } finally { batterySender?.cancel();ringSender?.cancel();ringPolicy.cancel();closeSocket(ssl); notificationSender?.cancel(); monitor.cancel();smsSender.cancel();smsReceipt=null; sender.cancel(); textSender.cancel(); writeWatchdog.cancel();settingsSender?.cancel();membersSender?.cancel();receiveWatchdog.cancel();receiveWake.close();fileLane.close();fileWorker.cancel()
+        } finally { alertSender?.cancel();batterySender?.cancel();ringSender?.cancel();ringPolicy.cancel();closeSocket(ssl); notificationSender?.cancel(); monitor.cancel();smsSender.cancel();smsReceipt=null; sender.cancel(); textSender.cancel(); writeWatchdog.cancel();settingsSender?.cancel();membersSender?.cancel();receiveWatchdog.cancel();receiveWake.close();fileLane.close();fileWorker.cancel()
             withContext(NonCancellable) {
                 state.update {it.copy(incoming=null)}
                 runCatching {fileWorker.join()};cancelledFiles.clear()
@@ -1166,6 +1179,9 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                 val current=readPrefs()
                 if(activeEndpoint?.let {endpointAllowed(current,it)}!=true)return@withBinding null
                 when(frame.type) {
+                    Type.ALERT_STATE -> if(CAP_ALERT in capabilities) {
+                        app.agentAlerts.currentWireState(binding.pcId,frame.body["id"].asString)?.let {Frame.Control(Type.ALERT_STATE,it)}
+                    } else null
                     Type.BATTERY_STATE -> {
                         if(CAP_BATTERY !in capabilities || smsOnlyRoute)return@withBinding null
                         if(!current.showBatteryLevel || current.paused)Frame.Control(Type.BATTERY_STATE,json()) else frame

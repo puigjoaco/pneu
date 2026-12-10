@@ -16,7 +16,7 @@ fn check_type_and_size(type_id: u8, payload_len: usize) -> Result<()> {
                 return Err(ProtocolError::InvalidLength(payload_len + 1));
             }
         }
-        0x01..=0x07 | 0x10 | 0x12..=0x16 | 0x20..=0x23 | 0x30..=0x33 | 0x7f => {
+        0x01..=0x07 | 0x10 | 0x12..=0x16 | 0x20..=0x23 | 0x30..=0x35 | 0x7f => {
             if payload_len > MAX_CONTROL_PAYLOAD {
                 return Err(ProtocolError::InvalidLength(payload_len + 1));
             }
@@ -66,6 +66,8 @@ fn decode_payload(type_id: u8, payload: &[u8]) -> Result<Message> {
         0x30 => Message::BatteryState(serde_json::from_slice(payload)?),
         0x31 => Message::Ring(serde_json::from_slice(payload)?),
         0x32 => Message::RingState(serde_json::from_slice(payload)?),
+        0x34 => Message::Alert(serde_json::from_slice(payload)?),
+        0x35 => Message::AlertState(serde_json::from_slice(payload)?),
         0x33 => Message::NotificationEvent(serde_json::from_slice(payload)?),
         0x23 => Message::Sms(serde_json::from_slice(payload)?),
         0x7f => Message::Error(serde_json::from_slice(payload)?),
@@ -122,6 +124,8 @@ pub fn encode_frame(message: &Message) -> Result<Vec<u8>> {
         Message::BatteryState(m) => serde_json::to_vec(m)?,
         Message::Ring(m) => serde_json::to_vec(m)?,
         Message::RingState(m) => serde_json::to_vec(m)?,
+        Message::Alert(m) => serde_json::to_vec(m)?,
+        Message::AlertState(m) => serde_json::to_vec(m)?,
         Message::NotificationEvent(m) => serde_json::to_vec(m)?,
         Message::Sms(m) => serde_json::to_vec(m)?,
         Message::Error(m) => serde_json::to_vec(m)?,

@@ -513,7 +513,11 @@ internal fun PneuScreen(requested: String? = null, refresh: Int = 0, consume: ()
         title={Row(Modifier.padding(start=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Symbol(R.drawable.ic_pneu_mark,modifier=Modifier.size(28.dp),tint=Color.Unspecified)
             Text(stringResource(R.string.home_title),style=PneuType.title2)
-        }},actions={if(history!=null)IconButton(onClick=history){Symbol(R.drawable.ic_content_paste,stringResource(R.string.history_title))};IconButton(onClick=settings){Symbol(R.drawable.ic_settings,stringResource(R.string.cd_settings))}},
+        }},actions={
+            val alertRows by androidx.compose.ui.platform.LocalContext.current.graph.agentAlerts.records.collectAsState()
+            val alertContext=androidx.compose.ui.platform.LocalContext.current
+            if(alertRows.isNotEmpty())IconButton(onClick={alertContext.startActivity(Intent(alertContext,AgentAlertHistoryActivity::class.java))}){Symbol(R.drawable.ic_agent_alert,stringResource(R.string.agent_alerts_open),tint=if(alertRows.any {it.state !in setOf("done","withdrawn","expired")})c.dangerFill else c.text2)}
+            if(history!=null)IconButton(onClick=history){Symbol(R.drawable.ic_content_paste,stringResource(R.string.history_title))};IconButton(onClick=settings){Symbol(R.drawable.ic_settings,stringResource(R.string.cd_settings))}},
         colors=TopAppBarDefaults.topAppBarColors(containerColor=c.bg))
 }
 @Composable fun Symbol(id: Int, description: String? = null, modifier: Modifier = Modifier.size(24.dp), tint: Color = LocalContentColor.current) { Icon(painterResource(id),description,modifier,tint) }
@@ -566,7 +570,16 @@ internal fun PneuScreen(requested: String? = null, refresh: Int = 0, consume: ()
                     if(notificationSettings)context.startActivity(Intent(if(checked.channelBlocked)Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName).putExtra(Settings.EXTRA_CHANNEL_ID,StatusNotificationChannel.id(context)))
                     else request(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                if(!first && phoneSettings.allowRinging)PermissionRow(resources.getString(R.string.perm_full_screen),R.drawable.ic_ring,context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent(),resources.getString(R.string.action_fix)) {
+                if(!first)PermissionRow(resources.getString(R.string.perm_dnd_ring),R.drawable.ic_ring,context.getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted,resources.getString(R.string.action_allow),detail=if(!AgentAlertDnd.canManageGlobal(context))resources.getString(R.string.agent_alert_dnd_platform_limit)else null) {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                }
+                if(!first)PermissionRow(resources.getString(R.string.perm_agent_exact_alarm),R.drawable.ic_ring,context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms(),resources.getString(R.string.action_allow)) {
+                    context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:${context.packageName}")))
+                }
+                if(!first)PermissionRow(resources.getString(R.string.perm_calendar),R.drawable.ic_notifications,context.granted(Manifest.permission.READ_CALENDAR) && context.granted(Manifest.permission.WRITE_CALENDAR),resources.getString(R.string.action_allow)) {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${context.packageName}")))
+                }
+                if(!first)PermissionRow(resources.getString(R.string.perm_full_screen),R.drawable.ic_ring,context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent(),resources.getString(R.string.action_fix)) {
                     context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,Uri.parse("package:${context.packageName}")))
                 }
                 if(!checked.notificationMirroring)PermissionRow(resources.getString(R.string.notification_access_off),R.drawable.ic_notifications,false,resources.getString(R.string.action_fix)) {
@@ -956,6 +969,7 @@ internal fun pairingScanBlocked(attemptPending:Boolean,installed:Boolean,expired
                     ToggleRow(resources.getString(R.string.pref_show_battery),p.showBatteryLevel) {toggle("showBatteryLevel",it)}
                     ToggleRow(resources.getString(R.string.pref_allow_ringing),p.allowRinging,warnDetail=true,detail=if(p.allowRinging && !context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent())resources.getString(R.string.ring_full_screen_off) else null) {toggle("allowRinging",it)}
                 }
+                AgentAlertSettings()
                 Header(resources.getString(R.string.group_connection))
                 PneuCard {
                     ToggleRow(resources.getString(R.string.pref_wifi),p.wifi,divider=false) {toggle("wifi",it)}

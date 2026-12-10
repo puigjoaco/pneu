@@ -42,6 +42,8 @@ class WireAuditProtocolTest {
                         Type.HELLO -> field in setOf("paused", "role", "addresses", "sms_activated")
                         Type.PAIR_RESULT, Type.NACK, Type.ERROR -> field == "message"
                         Type.FILE_BEGIN -> field in setOf("source_media_id","sensitive","folder") || (field=="resume" && !payload.has("folder"))
+                        Type.ALERT_STATE -> field == "seq"
+                        Type.ALERT -> field in setOf("emoji","thread","thread_ref","line2","suggest","due")
                         Type.NOTIFICATION_EVENT -> field in setOf("title","text","icon_png")
                         Type.CLIPBOARD -> field in setOf("origin","sensitive")
                         else -> false
@@ -77,6 +79,8 @@ class WireAuditProtocolTest {
             Type.CLIPBOARD to "transfer_id text created_at origin hlc source_device sensitive",
             Type.FILE_READY to "transfer_id offset", Type.CANCEL to "transfer_id",
             Type.BATTERY_STATE to "level charging", Type.RING to "action", Type.RING_STATE to "ringing",
+            Type.ALERT to "id op project emoji thread thread_ref line1 line2 suggest due created expiry",
+            Type.ALERT_STATE to "id created state until day seq",
             Type.NOTIFICATION_EVENT to "action key app_package app_label time title text icon_png",
             Type.PEER_SETTINGS to "transfer_id settings", Type.SMS to "transfer_id sender text received_at", Type.ERROR to "code message supported_version"
         )
@@ -96,6 +100,7 @@ class WireAuditProtocolTest {
             Numeric("empty_begin", "created_at", "0", "9007199254740991"),
             Numeric("clipboard_image_mesh", "hlc", "0", "18446744073709551615"),
             Numeric("clipboard_clear", "created_at", "0", "9007199254740991"),
+            Numeric("alert_state_done", "seq", "0", "9007199254740991"),
             Numeric("clipboard_mesh", "hlc", "0", "18446744073709551615"),
             Numeric("peer_settings", "hlc", "0", "18446744073709551615"),
             Numeric("error_version_mismatch", "supported_version", "1", "4294967295")

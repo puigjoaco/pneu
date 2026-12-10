@@ -350,9 +350,9 @@ are consolidated, retaining every distinct fixture configuration and phased test
 - Normative protocol wins over obsolete design `shared`/`text` kinds and save
   errors described as ACKs: non-text shares are `file`, text is CLIPBOARD, failed
   saves are NACKs. The phone advertises `files`, `clipboard_text`, `clipboard_image`,
-  `mesh`, `setup`, `file_resume_v1` and `sms_v2`, plus `ring_v1` while Allow ringing
+  `mesh`, `setup`, `file_resume_v1`, `alert_v1` and `sms_v2`, plus `ring_v1` while Allow ringing
   is on. On mobile data with SMS on and the mobile data setting off it advertises only `mesh`,
-  `setup` and `sms_v2` (plus `ring_v1`), keeping SMS and ringing working there.
+  `setup`, `sms_v2` and `alert_v1` (plus `ring_v1`), keeping SMS and ringing working there.
 - Incoming clipboard messages carry no sensitivity metadata. Android-marked
   sensitive outgoing clips are rejected with `Sensitive clipboard. Not sent.`.
 - Clipboard is connected-only, including shared text and images. Disconnect
@@ -507,3 +507,26 @@ Incoming-file records, including unfinished reservations and permanent receipts,
 are capped at 4096 per peer and 16384 globally. Hitting that capacity rejects new
 files; completed receipts are not evicted to make room. Outgoing staging limits
 are separate from those receive limits.
+
+### Urgent agent alerts
+
+The phone advertises `alert_v1` on ordinary and SMS-only/mobile routes. Room
+migration 13→14 stores receipt/history, ring deadlines and Calendar event ids.
+Urgent alerts have dedicated channels and audio/volume/policy ownership; Ring's
+screen-off behavior does not discard them. Allow notification, full-screen,
+Do Not Disturb and exact-alarm access in Permissions. Calendar permissions are
+requested on first save. Calendar events are all-day on a writable primary
+Google calendar; more than one account prompts once and remembers the choice.
+
+AI alerts settings include a five-second test, the optional sleep window and a
+quiet morning summary. The **Pneu sleep** Quick Settings tile toggles an explicit
+sleep signal. DND alone never implies sleep. `SleepGate` and the morning digest
+are isolated adapters for future phone testing. Pending alerts resume one at a
+time after sleep or a call; calls require no telephony permission. Reply and PC
+presence routing are reserved for later parts.
+
+Platform limitation: on API 35+ an ordinary PC companion cannot change the global
+DND policy. The isolated `AgentAlertDnd` adapter avoids creating a lingering
+implicit Zen rule. Channel bypass and alarm audio remain enabled, but the
+**total silence** case requires a supported device-level solution and a real
+phone check before claiming universal DND bypass.

@@ -705,6 +705,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS settings_outgoing(device TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings_replay(device TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings_confirmed(device TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,key TEXT NOT NULL,enabled INTEGER NOT NULL,hlc TEXT NOT NULL,writer_device TEXT NOT NULL,PRIMARY KEY(device,key));")?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS agent_alerts(id TEXT PRIMARY KEY,thread_ref TEXT,payload TEXT NOT NULL,state TEXT NOT NULL,result TEXT);
+            CREATE TABLE IF NOT EXISTS agent_alert_receipts(id TEXT NOT NULL REFERENCES agent_alerts(id) ON DELETE CASCADE,peer TEXT NOT NULL,PRIMARY KEY(id,peer));
+            CREATE TABLE IF NOT EXISTS agent_alert_authority(id TEXT PRIMARY KEY REFERENCES agent_alerts(id) ON DELETE CASCADE,peer TEXT NOT NULL);
+            INSERT OR IGNORE INTO agent_alert_authority SELECT id,MIN(peer) FROM agent_alert_receipts GROUP BY id HAVING COUNT(*)=1;")?;
         history::migrate(&tx)?;
         outbox::migrate(&tx)?;
         let setup = members::migrate(&tx)?;

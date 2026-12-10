@@ -1,5 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <uses-permission android:name="android.permission.READ_CALENDAR"/>
+    <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
@@ -26,6 +30,14 @@
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.history" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/history_paths"/>
         </provider>
+        <activity android:name=".features.AgentAlertActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleTop" android:showWhenLocked="true" android:turnScreenOn="true"/>
+        <activity android:name=".features.AgentAlertHistoryActivity" android:exported="false"/>
+        <receiver android:name=".features.AgentAlertWakeReceiver" android:exported="false"/>
+        <receiver android:name=".features.AgentAlertSilenceReceiver" android:exported="false"/>
+        <service android:name=".features.AgentSleepTile" android:label="@string/agent_alert_sleep_tile" android:icon="@drawable/ic_bedtime_off" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+        </service>
         <activity android:name=".RingingActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleTop" android:showWhenLocked="true" android:turnScreenOn="true"/>
         <receiver android:name=".features.RingStopReceiver" android:exported="false"/>
         <activity android:name=".MainActivity" android:enableOnBackInvokedCallback="true" android:exported="true" android:launchMode="singleTop">

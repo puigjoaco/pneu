@@ -152,6 +152,10 @@ async fn async_main(args: Vec<String>) -> Result<()> {
             ipc::request(&paths.socket, ipc::set_command(&args[1..])?).await?;
             Ok(())
         }
+        Some("alert") => {
+            let code=ipc::alert_cli(&paths.socket,&args[1..],&mut std::io::stdout().lock(),&mut std::io::stderr().lock()).await;
+            std::process::exit(code)
+        }
         Some("sms-code") => {
             let code = ipc::sms_code_cli(
                 &paths.socket,
@@ -193,6 +197,7 @@ async fn async_main(args: Vec<String>) -> Result<()> {
                 "pneud [send [--to DEVICE] PATH...|operation-status OPERATION|run|window|pair|join (stdin)|join-confirm ATTEMPT|join-status ATTEMPT|join-cancel ATTEMPT|close-pairing|status|reload|set KEY VALUE|unpair DEVICE|clipboard DEVICE TEXT|discard-clipboard DEVICE]"
             );
             println!("{}", ipc::SMS_CODE_USAGE);
+            println!("{}", ipc::ALERT_USAGE);
             #[cfg(target_os = "macos")]
             println!("pneud login-item register|unregister|status (from Pneu.app)");
             Ok(())

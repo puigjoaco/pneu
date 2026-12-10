@@ -48,6 +48,8 @@ pub mod mesh;
 mod peer_settings;
 #[path = "phone_controls.rs"]
 mod phone_controls;
+#[path = "core_agent_alerts.rs"]
+mod agent_alerts;
 #[path = "replacement.rs"]
 mod replacement;
 #[path = "setup.rs"]
@@ -4335,6 +4337,9 @@ impl Core {
         let mut pending: Option<PendingOutgoing> = None;
         let mut text_pending: Option<PendingOutgoing> = None;
         let mut recovered_pairing = !allow_recovery;
+        let mut alert_poll=tokio::time::interval(Duration::from_secs(2));
+        alert_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut alert_pending=std::collections::VecDeque::new();
         let mut settings_pending: Option<PendingOutgoing> = None;
         let mut settings_snapshot: Option<PeerSettings> = None;
         let mut settings_confirmed: Option<Vec<PeerSetting>> = None;
@@ -4585,6 +4590,7 @@ impl Core {
                                 let _=reply.send(Some(ready.offset));
                             },
                             Message::BatteryState(sample) if phone_controls::eligible(hello, CAP_BATTERY) => { self.receive_phone_battery(&store, hello, sample); },
+                            Message::AlertState(state) if phone_controls::eligible(hello,CAP_ALERT) => {self.receive_agent_alert_state(hello.device_id.clone(),state).await?;},
                             Message::RingState(state) if phone_controls::eligible(hello, CAP_RING) => { self.receive_phone_ring(&store, hello, state); },
                             Message::Error(error)=>{
                                 if error.code == ErrorCode::Closing && hello.capabilities.iter().any(|c| c == "setup") && self.connection_current(&store, &hello.device_id) {
@@ -4748,7 +4754,15 @@ impl Core {
                             m @ Message::Clipboard(_)=>{if !enqueue(&text_tx,m,&mut close,pending.as_ref().and_then(|p|p.deadline)).await? {break;}},
                             _=>bail!("unexpected READY frame"),
                         }
-                    }
+                    },
+                    // Incoming receipts precede alert polling/sends in this biased select.
+                    // Reserve one slot without blocking the reader while a backlog drains.
+                    permit=write_tx.reserve(),if !alert_pending.is_empty()=>{
+                        permit?.send(Message::Alert(alert_pending.pop_front().expect("pending alert")));
+                    },
+                    _=alert_poll.tick(),if phone_controls::eligible(hello,CAP_ALERT) && alert_pending.is_empty()=>{
+                        alert_pending=self.outgoing_agent_alerts(hello.device_id.clone()).await?.into();
+                    },
                 }
             }Ok(())
         }.await;
@@ -9569,6 +9583,7 @@ mod tests {
                 "setup",
                 "battery_v1",
                 "ring_v1",
+                "alert_v1",
                 "notifications_v1",
                 pneu_proto::CAP_SMS
             ]

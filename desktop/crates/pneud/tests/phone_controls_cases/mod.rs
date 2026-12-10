@@ -314,3 +314,75 @@ async fn phone_controls_fake_phone_legacy_and_unnegotiated_frames() -> Result<()
     }
     h.stop().await
 }
+
+async fn connect_alert(h:&Harness,phone:&Phone)->Result<PhoneTls> {
+    let mut tls=raw_connect(h,phone).await?;
+    write_frame(&mut tls,&Message::Hello(Hello{version:1,device_id:phone.identity.device_id.clone(),name:"Alert phone".into(),capabilities:vec!["mesh".into(),CAP_ALERT.into(),CAP_RING.into()],role:Some(DeviceRole::Phone),addresses:None,paused:Some(false),setup:None,sms_activated:None})).await?;
+    assert!(matches!(read_frame(&mut tls).await?,Some(Message::Hello(_))));
+    until(||h.core.connected_devices().contains(&phone.identity.device_id)).await?;
+    Ok(tls)
+}
+#[tokio::test]
+async fn agent_alert_fake_phone_offline_reconnect_receipt_and_withdraw()->Result<()> {
+    let h=Harness::new().await?;let phone=h.phone("alert-phone")?;drop(h.pair(&phone).await?);
+    until(||h.core.connected_devices().is_empty()).await?;
+    let (listener,_owner)=ipc::bind(&h.core.paths.socket)?;let (stop,rx)=tokio::sync::watch::channel(false);
+    let server=tokio::spawn(ipc::serve(h.core.clone(),listener,rx));
+    let now=pneud::now_ms();let alert=AgentAlert{id:Id::new("aa".repeat(16))?,op:"show".into(),project:"Demo".into(),line1:"Review needed".into(),line2:None,emoji:None,thread:None,thread_ref:Some("opaque-reference".into()),suggest:None,due:None,created:now,expiry:now+43_200_000};
+    let result:Result<()>=async {
+        let result=ipc::request(&h.core.paths.socket,Command::AgentAlert{alert:alert.clone(),wait_secs:0}).await?;assert_eq!(result["state"],"queued");
+        let mut tls=connect_alert(&h,&phone).await?;assert!(matches!(next(&mut tls).await?,Message::Alert(a) if a==alert));
+        disconnect(&h,&phone,tls).await?;
+        let mut tls=connect_alert(&h,&phone).await?;assert!(matches!(next(&mut tls).await?,Message::Alert(a) if a==alert));
+        // A stale receipt must not discard this version's payload.
+        write_frame(&mut tls,&Message::AlertState(AgentAlertState{seq:None,id:alert.id.clone(),created:now-1,state:"ringing".into(),until:None,day:None})).await?;
+        assert!(matches!(next(&mut tls).await?,Message::Alert(_)));
+        write_frame(&mut tls,&Message::AlertState(AgentAlertState{seq:None,id:alert.id.clone(),created:now,state:"snoozed".into(),until:Some(now+300_000),day:None})).await?;
+        let outcome=ipc::request(&h.core.paths.socket,Command::AgentAlertStatus{id:alert.id.clone(),wait_secs:5}).await?;assert_eq!(outcome["state"],"snoozed");assert_eq!(outcome["until"],now+300_000);
+        disconnect(&h,&phone,tls).await?;
+        ipc::request(&h.core.paths.socket,Command::AgentAlertWithdraw{id:alert.id.clone()}).await?;
+        let mut tls=connect_alert(&h,&phone).await?;
+        assert!(matches!(next(&mut tls).await?,Message::Alert(a) if a.op=="withdraw" && a.id==alert.id));
+        write_frame(&mut tls,&Message::AlertState(AgentAlertState{seq:None,id:alert.id.clone(),created:now,state:"withdrawn".into(),until:None,day:None})).await?;
+        disconnect(&h,&phone,tls).await?;Ok(())
+    }.await;
+    stop.send_replace(true);server.await??;h.stop().await?;result
+}
+
+#[tokio::test]
+async fn agent_alert_large_backlog_keeps_receipts_and_ring_responsive()->Result<()> {
+    let h=Harness::new().await?;let phone=h.phone("alert-backlog")?;drop(h.pair(&phone).await?);
+    until(||h.core.connected_devices().is_empty()).await?;
+    let (listener,_owner)=ipc::bind(&h.core.paths.socket)?;let (stop,rx)=tokio::sync::watch::channel(false);
+    let server=tokio::spawn(ipc::serve(h.core.clone(),listener,rx));
+    let result:Result<()>=async {
+        let now=pneud::now_ms();
+        // More than one 128-row poll and the 32-slot writer queue.
+        for i in 0..140 {
+            let alert=AgentAlert{id:Id::new(format!("{i:032x}"))?,op:"show".into(),project:"Test".into(),line1:"Test only".into(),line2:None,emoji:None,thread:None,thread_ref:None,suggest:Some("x".repeat(500)),due:None,created:now,expiry:now+43_200_000};
+            ipc::request(&h.core.paths.socket,Command::AgentAlert{alert,wait_secs:0}).await?;
+        }
+        let mut tls=connect_alert(&h,&phone).await?;
+        until(||h.core.ui_snapshot().phone_controls.get(&phone.identity.device_id).is_some_and(|p|p.connection.is_some())).await?;
+        let connection=h.core.ui_snapshot().phone_controls[&phone.identity.device_id].connection.unwrap();
+        ipc::request(&h.core.paths.socket,Command::Ring{device:phone.identity.device_id.clone(),connection,action:RingAction::Start}).await?;
+        let mut seen=std::collections::HashSet::new();let mut ring=false;
+        tokio::time::timeout(Duration::from_secs(10),async {
+            while seen.len()<140 || !ring {
+                match next(&mut tls).await? {
+                    Message::Alert(a)=>{
+                        seen.insert(a.id.clone());
+                        write_frame(&mut tls,&Message::AlertState(AgentAlertState{seq:Some(1),id:a.id,created:a.created,state:"done".into(),until:None,day:None})).await?;
+                    },
+                    Message::Ring(_)=>{ring=true;write_frame(&mut tls,&Message::RingState(RingState{ringing:true})).await?;},
+                    other=>anyhow::bail!("unexpected frame {other:?}"),
+                }
+            }
+            Ok::<_,anyhow::Error>(())
+        }).await??;
+        until(||h.core.ui_snapshot().phone_controls[&phone.identity.device_id].ringing).await?;
+        assert_eq!(ipc::request(&h.core.paths.socket,Command::AgentAlertStatus{id:Id::new(format!("{:032x}",139))?,wait_secs:5}).await?["state"],"done");
+        disconnect(&h,&phone,tls).await?;Ok(())
+    }.await;
+    stop.send_replace(true);server.await??;h.stop().await?;result
+}

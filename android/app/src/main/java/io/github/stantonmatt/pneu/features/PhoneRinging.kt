@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.withLock
 
 /** Shared alarm volume survives process death only as a restoration intent, never a ring request. */
-internal class RingAudio(private val context:Context) {
+internal class RingAudio(private val context:Context,private val preempted:()->Unit={}) {
     private val audio=context.getSystemService(AudioManager::class.java)
     private val journal=context.getSharedPreferences("ring-volume",Context.MODE_PRIVATE)
     private var sound:Ringtone?=null
@@ -20,6 +20,7 @@ internal class RingAudio(private val context:Context) {
     val playing get()=sound?.isPlaying==true
     val attributes get()=sound?.audioAttributes
     fun start() {
+        AlarmAudioOwner.take(this){stop();preempted()}
         check(restorePending(context)) {"Alarm volume restoration failed"}
         check(journal.edit().putInt("previous",audio.getStreamVolume(AudioManager.STREAM_ALARM)).commit())
         audio.setStreamVolume(AudioManager.STREAM_ALARM,audio.getStreamMaxVolume(AudioManager.STREAM_ALARM),0)
@@ -36,10 +37,11 @@ internal class RingAudio(private val context:Context) {
         wake=context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"pneu:ring").apply {acquire(31_000)}
     }
     fun stop() {
+        val owned=sound!=null || wake!=null || journal.contains("previous")
         runCatching {sound?.stop()};sound=null
-        runCatching {vibrator.cancel()}
+        if(owned)runCatching {vibrator.cancel()}
         runCatching {wake?.takeIf {it.isHeld}?.release()};wake=null
-        restorePending(context)
+        restorePending(context);AlarmAudioOwner.release(this)
     }
     companion object {
         fun restorePending(context:Context):Boolean=runCatching {
@@ -59,7 +61,7 @@ data class PhoneRingState(val ringing:Boolean=false,val computer:String="")
  * Audio is an immediate, bounded command from that device; no background mediaPlayback FGS is started. */
 class PhoneRinging(private val context:Context) {
     private val machine=RingMachine()
-    private val audio=RingAudio(context)
+    private val audio=RingAudio(context){stop(RingStopSource.FAILURE)}
     private val mutable=MutableStateFlow(PhoneRingState())
     val state=mutable.asStateFlow()
     private var owner:CoroutineScope?=null

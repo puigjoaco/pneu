@@ -453,6 +453,8 @@ objects are lowercase snake_case; these names are not carried on the wire.
 | `31` (49) | RING | Computer start/stop command |
 | `32` (50) | RING_STATE | Phone ringing state |
 | `33` (51) | NOTIFICATION_EVENT | Phone clear/upsert/remove |
+| `34` (52) | ALERT | Durable computer urgent alert / withdrawal |
+| `35` (53) | ALERT_STATE | Phone authoritative alert receipt/state |
 | `7f` | ERROR | Fatal error or graceful close; then close TLS |
 
 The following JSON Schema (2020-12) defines the control payloads. Select the
@@ -644,6 +646,32 @@ unique known fields or filename safety).
         "members":{"type":"array","minItems":1,"maxItems":64,"items":{"$ref":"#/$defs/member"}}
       }
     },
+    "alert": {
+      "type":"object","required":["id","op","project","line1","created","expiry"],
+      "properties": {
+        "id":{"$ref":"#/$defs/id"},"op":{"enum":["show","withdraw"]},
+        "project":{"type":"string","minLength":1,"maxLength":128},
+        "emoji":{"type":"string","minLength":1,"maxLength":16},
+        "thread":{"type":"string","minLength":1,"maxLength":128},
+        "thread_ref":{"type":"string","minLength":1,"maxLength":2048},
+        "line1":{"type":"string","minLength":1,"maxLength":120},
+        "line2":{"type":"string","minLength":1,"maxLength":120},
+        "suggest":{"type":"string","minLength":1,"maxLength":500},
+        "due":{"type":"string","format":"date"},
+        "created":{"type":"integer","minimum":0,"maximum":9007199254740991},
+        "expiry":{"type":"integer","minimum":1,"maximum":9007199254740991}
+      }
+    },
+    "alert_state": {
+      "type":"object","required":["id","created","state"],
+      "properties": {
+        "id":{"$ref":"#/$defs/id"},
+        "created":{"type":"integer","minimum":0,"maximum":9007199254740991},
+        "state":{"enum":["queued","ringing","snoozed","calendar","done","withdrawn","expired","waiting_sleep","waiting_call"]},
+        "until":{"type":"integer","minimum":0,"maximum":9007199254740991},
+        "day":{"type":"string","format":"date"}
+      }
+    },
     "error": {
       "type":"object","required":["code"],
       "properties": {
@@ -704,7 +732,7 @@ the same except for labelling.
 in its configured folder. The receiver does not keep a copy; the sender retries. Each capability is 1–64 UTF-8 bytes; at most 16
 unique entries. Defined capabilities are `files`, `clipboard_text`,
 `clipboard_image`, `mesh`, `setup`, `file_resume_v1`, `folder_v1`,
-`battery_v1`, `ring_v1`, `notifications_v1`, `sms_v2`. Advertising `clipboard_image` requires `files`;
+`battery_v1`, `ring_v1`, `alert_v1`, `notifications_v1`, `sms_v2`. Advertising `clipboard_image` requires `files`;
 `setup` requires `mesh` and the HELLO setup object above. Capabilities
 mean ability/willingness to receive that feature, not permission to bypass local
 settings. Send a feature only if the receiving HELLO advertises it. Both sides
@@ -723,6 +751,7 @@ without new message types. Codec support alone is not receive capability.
 | `file_resume_v1` | Both endpoints, requires `files`; bilateral support enables `resume:true`, READY and CANCEL. Capability alone never makes a BEGIN resumable. |
 | `folder_v1` | Receiver, requires `files` + `file_resume_v1`; folder sending also requires bilateral resume. Sender need not advertise folder reception. Android gate: Folder streams below. |
 | `battery_v1` | Receiving computer; phone sends only to that computer. |
+| `alert_v1` | Both peers advertise; computer sends ALERT, phone sends ALERT_STATE; requires mesh |
 | `ring_v1` | Phone advertises only while global Allow ringing is on; computer advertises to declare RING_STATE receive support. Commands and state require bilateral support. This prevents broadcasting a new message type to legacy computers. |
 | `notifications_v1` | Receiving computer; never grants phone-side access by itself. |
 
@@ -1746,6 +1775,88 @@ Phone-local stopping means a tap on Pneu's ringing screen, the notification's
 Stop action, or the power button's screen-off broadcast. Pneu does not intercept
 touches in other apps. Any connected capable computer may stop it, and the 30 s
 timeout always applies.
+
+## Urgent agent alerts (`alert_v1`)
+
+This generic extension requires `mesh`, an authenticated computer/phone link,
+and `alert_v1` in both HELLOs. Never send these frames to older peers. Alerts
+are available on mobile data even when ordinary content is Wi-Fi-only, including
+the SMS-only transport route. They do not depend on Ring willingness or DND.
+`thread_ref` is opaque; Pneu does not parse it or integrate with an agent service.
+
+ALERT (`34`) is an object with required `id` (32 lowercase hex), `op` (`show` or
+`withdraw`), `project` (1–128 Unicode scalar values), `line1` (1–120), `created`
+and `expiry` (UTC milliseconds, unsigned exact JSON integers ≤ 9007199254740991).
+Optional non-null strings: `emoji` (1–16), `thread` (1–128), `thread_ref` (1–2048),
+`line2` (1–120), `suggest` (1–500), `due` (valid Gregorian `YYYY-MM-DD`, year > 0).
+Text cannot be whitespace-only or contain control characters, including CR/LF.
+Limits count Unicode scalars, not UTF-8 bytes. Expiry must follow creation by no
+more than 43,200,000 ms (12 h). Withdrawal retains the original content/times.
+Unknown fields are ignored; known null, duplicate, mistyped or invalid fields
+are malformed. Frame limit remains 64 KiB of control JSON.
+
+ALERT_STATE (`35`): required `id`, `created` (echo of the received ALERT revision), `state`; state is `queued`, `ringing`,
+`snoozed`, `calendar`, `done`, `withdrawn`, `expired`, `waiting_sleep` or
+`waiting_call`. Only `snoozed` requires/allows `until` (UTC ms); only `calendar`
+requires/allows `day` (valid Gregorian date). All other states prohibit those
+fields. Silenced/between-ring internal states report `queued`; only an explicit Later
+choice reports `snoozed(until)`, so silencing a cycle does not finish `--wait`.
+Only a state echoing the current creation/revision timestamp acknowledges an
+update; a delayed old state cannot discard a new payload.
+The phone durably tracks the highest received revision separately from retained content,
+so a newer show/withdraw against an already completed alert acknowledges that revision
+with its retained terminal outcome. Optional `seq` (0..2^53-1) is a monotonically
+increasing phone-row state sequence, persisted across restarts and content updates.
+The first valid phone receipt binds an alert to that phone on the PC, durably across
+content updates and restarts. Other phones receive withdrawal of their copies; their
+terminal receipts ACK only cleanup and cannot change the authoritative outcome or
+sequence. This keeps independent phone counters separate.
+Receivers reject older/equal sequences and never regress a terminal outcome without
+a strictly newer sequence (explicit phone Undo). Missing sequences cannot reopen finals.
+A state is the application-level ACK after Room persistence; no transfer ACK is
+used. The PC retains unacknowledged operations on disk and retries on READY and
+at 2 s intervals until state arrives, also across daemon restarts. Expired shows
+are no longer replayed; the phone independently expires any received live alert. A withdraw
+stops retrying when acknowledged as withdrawn, or when the phone reports an
+already-final done/expired outcome (the first final choice wins). Duplicate deliveries must
+return the retained state without restarting a ring or recreating an event.
+Phone states are re-sent on READY and every actual change.
+
+The phone is authoritative: one visible cycle at a time; ring up to 60 s, wait
+5 min after that ring ends, repeat until an explicit choice or 12 h expiry.
+Taps/keys/leaving silence just the current ring. Covered proximity ignores taps
+and screen-off. Explicit sleep beats call wait beats queue admission; DND is
+never sleep. Calls use AudioManager modes with a 3 s normal-mode settle, without
+READ_PHONE_STATE. Choice of snooze releases the slot; user-initiated handoff is
+silent, external withdrawal hands off ringing. Calendar is closed-pending,
+never expires automatically; Done/withdraw remove its event. UI reply/presence
+routing are reserved for later work and are not implemented in this extension.
+
+Calendar uses READ_CALENDAR/WRITE_CALENDAR, writable primary Google calendars,
+a remembered account choice, `ALL_DAY=1`, UTC midnight through the next UTC
+midnight, `HAS_ALARM=0`. Day is local today before 21:00, otherwise tomorrow;
+`due` equal to local today keeps today. One event id is retained per alert.
+
+Channels are exclusively `agent_alert_ring`, `agent_alert_waiting`, and
+`agent_alert_summary`. Audio uses the bundled 48 kHz `agent_alert.wav` and
+USAGE_ALARM, with its own volume/policy recovery journal coordinated with Ring.
+On API 34 (or a platform-exempt watch/automotive companion profile), DND access
+allows temporary alarm policy changes; the exact prior parcel/policy and
+interruption filter are restored. API 35+ ordinary apps cannot modify global Zen:
+NotificationManager setters create an implicit app rule instead. `AgentAlertDnd`
+therefore avoids those setters on an ordinary PC companion, retaining channel
+bypass and alarm audio. **Total-silence bypass is not guaranteed on these devices**
+and remains an unresolved physical-device requirement; policy access alone is
+insufficient. See [Android NotificationManager](https://developer.android.com/reference/android/app/NotificationManager#setNotificationPolicy(android.app.NotificationManager.Policy)). Full-screen and notification access are
+platform grants. Exact alarm access keeps repeat deadlines during device idle;
+without it Android's inexact idle scheduler may delay a repeat.
+
+SleepGate accepts a configurable off-by-default local time window and a separate
+explicit signal toggled by the Pneu sleep Quick Settings tile. The tile service
+is exported only behind BIND_QUICK_SETTINGS_TILE; ordinary apps cannot spoof it.
+It is isolated for a future Samsung automation adapter. Optional morning summary
+is one quiet digest of alerts that waited during sleep; pending alerts ring at
+the end of sleep independently of the summary.
 
 ## Phone notification mirroring
 

@@ -16,7 +16,7 @@ const val CHUNK_SIZE = 262_144
 
 enum class Type(val wire: Int) {
     HELLO(1), PAIR_REQUEST(2), PAIR_RESULT(3), PING(4), PONG(5), STATUS(6), UNPAIR(7),
-    FILE_BEGIN(16), FILE_CHUNK(17), FILE_END(18), ACK(19), NACK(20), FILE_READY(21), CANCEL(22), BATTERY_STATE(48), RING(49), RING_STATE(50), NOTIFICATION_EVENT(51), CLIPBOARD(32), PEER_SETTINGS(33), MEMBERS(34), SMS(35), ERROR(127);
+    FILE_BEGIN(16), FILE_CHUNK(17), FILE_END(18), ACK(19), NACK(20), FILE_READY(21), CANCEL(22), BATTERY_STATE(48), RING(49), RING_STATE(50), NOTIFICATION_EVENT(51), ALERT(52), ALERT_STATE(53), CLIPBOARD(32), PEER_SETTINGS(33), MEMBERS(34), SMS(35), ERROR(127);
     val label get() = name.lowercase()
 }
 sealed interface Frame {
@@ -42,6 +42,7 @@ object Protocol {
         Type.FILE_BEGIN to setOf("transfer_id", "file_name", "mime", "size", "sha256", "kind", "created_at", "source_media_id", "hlc", "source_device", "sensitive", "resume", "folder"),
         Type.FILE_READY to setOf("transfer_id", "offset"), Type.CANCEL to setOf("transfer_id"),
         Type.BATTERY_STATE to setOf("level", "charging"), Type.RING to setOf("action"),
+        Type.ALERT to AgentAlertWire.fields, Type.ALERT_STATE to setOf("id","created","state","until","day","seq"),
         Type.RING_STATE to setOf("ringing"), Type.NOTIFICATION_EVENT to ExtensionWire.notificationFields,
         Type.FILE_END to setOf("transfer_id"), Type.ACK to setOf("transfer_id", "deduplicated"),
         Type.NACK to setOf("transfer_id", "code", "retryable", "message"),
@@ -260,6 +261,7 @@ object Protocol {
                 optional("resume") { bool("resume") }
                 optional("folder") { ExtensionWire.validateFolderBegin(o) }
             }
+            Type.ALERT, Type.ALERT_STATE -> AgentAlertWire.validate(type,o)
             Type.FILE_READY, Type.CANCEL, Type.BATTERY_STATE, Type.RING, Type.RING_STATE, Type.NOTIFICATION_EVENT -> ExtensionWire.validate(type,o)
             Type.FILE_END -> hex("transfer_id", 32)
             Type.ACK -> { hex("transfer_id", 32); bool("deduplicated") }

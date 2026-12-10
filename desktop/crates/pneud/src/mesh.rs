@@ -257,6 +257,7 @@ impl Core {
                 "setup".into(),
                 CAP_BATTERY.into(),
                 CAP_RING.into(),
+                CAP_ALERT.into(),
                 pneu_proto::CAP_NOTIFICATIONS.into(),
                 pneu_proto::CAP_SMS.into(),
             ],

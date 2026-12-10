@@ -201,3 +201,20 @@ fn entry_limit_rejects_before_deserializing_excess_entry() {
         "{error}"
     );
 }
+
+#[test]
+fn urgent_alert_unicode_lifetime_and_outcome_validation() {
+    let alert:AgentAlert=serde_json::from_value(json!({"id":"ab".repeat(16),"op":"show","project":"Demo","line1":"😀".repeat(120),"created":1,"expiry":43_200_001})).unwrap();
+    alert.validate().unwrap();let mut invalid=alert.clone();invalid.line1.push('x');assert!(invalid.validate().is_err());
+    for date in ["2026-02-29","2026-13-01","0000-01-01","2026-1-01"]{let mut a=alert.clone();a.due=Some(date.into());assert!(a.validate().is_err());}
+    for date in ["2028-02-29","2000-02-29","2026-12-31"]{assert!(valid_alert_day(date));}
+    let mut invalid=alert.clone();invalid.expiry+=1;assert!(invalid.validate().is_err());
+    let mut state=AgentAlertState{seq:None,id:alert.id,created:alert.created,state:"snoozed".into(),until:None,day:None};assert!(state.validate().is_err());
+    state.until=Some(123);state.validate().unwrap();state.state="done".into();assert!(state.validate().is_err());
+}
+
+#[test]
+fn alert_phone_state_sequence_is_bounded() {
+    let mut state=AgentAlertState{seq:Some(9_007_199_254_740_991),id:Id::new("aa".repeat(16)).unwrap(),created:1,state:"done".into(),until:None,day:None};
+    state.validate().unwrap();state.seq=Some(9_007_199_254_740_992);assert!(state.validate().is_err());
+}

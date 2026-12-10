@@ -15,7 +15,7 @@ import io.github.stantonmatt.pneu.protocol.CAP_FILE_RESUME
 
 class PneuApp : Application() {
     lateinit var graph: AppGraph
-    override fun onCreate() { super.onCreate(); StatusNotificationChannel.create(this); RingAudio.restorePending(this); graph = AppGraph(this) }
+    override fun onCreate() { super.onCreate(); StatusNotificationChannel.create(this); RingAudio.restorePending(this); AgentAlertAudio.restore(this); graph = AppGraph(this) }
 }
 val Context.graph get() = (applicationContext as PneuApp).graph
 class AppGraph(val context: Context,val preferences: Preferences=Preferences(context),
@@ -24,6 +24,7 @@ class AppGraph(val context: Context,val preferences: Preferences=Preferences(con
         preferences.notificationReplacement(binding)
     }
     private val snapshots=PreferenceSnapshots(preferences.flow,scope)
+    val agentAlerts by lazy {AgentAlerts(context,this)}
     val ringing by lazy {PhoneRinging(context)}
     val prefs=snapshots.state
     suspend fun awaitPrefs():Prefs=snapshots.awaitLoaded()
@@ -56,7 +57,7 @@ class AppGraph(val context: Context,val preferences: Preferences=Preferences(con
             db.execSQL("UPDATE receipts SET state='applied' WHERE state='complete'")
             db.execSQL("UPDATE outgoing SET state='superseded' WHERE kind='text' AND state IN ('waiting','sending','failed') AND orderId < (SELECT MAX(orderId) FROM outgoing WHERE kind='text' AND state IN ('waiting','sending','failed'))")
         }
-    }, QueueMigrations.clipboardWindow, QueueMigrations.outboundWindow, QueueMigrations.recipients, QueueMigrations.peerWatermarks, QueueMigrations.pendingAdmissions, QueueMigrations.receivedFiles, QueueMigrations.sensitiveClips, QueueMigrations.fileResume).addCallback(object : androidx.room.RoomDatabase.Callback() {
+    }, QueueMigrations.clipboardWindow, QueueMigrations.outboundWindow, QueueMigrations.recipients, QueueMigrations.peerWatermarks, QueueMigrations.pendingAdmissions, QueueMigrations.receivedFiles, QueueMigrations.sensitiveClips, QueueMigrations.fileResume, QueueMigrations.agentAlerts, QueueMigrations.agentAlertRecovery, QueueMigrations.agentAlertQueueOrder).addCallback(object : androidx.room.RoomDatabase.Callback() {
         override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) { db.execSQL("PRAGMA synchronous=FULL") }
     }).build()
     val queue = database.queue()
@@ -281,7 +282,7 @@ class AppGraph(val context: Context,val preferences: Preferences=Preferences(con
         read={preferences.read()},
         resolve={p->queueMutex.withLock {queue.resolveLegacy(p);pruneOrphansLocked()}},
         clearLegacy={clearDelivery()},finishLegacy={preferences.toggle("deliveryReset",false)},
-        clearPeer={clearPeerDelivery(it)},finishPeer={preferences.finishPeerReset(it)}
+        clearPeer={agentAlerts.forget(it);clearPeerDelivery(it)},finishPeer={preferences.finishPeerReset(it)}
     )
     internal suspend fun completePeerReset(id:String)=deliveryResets.peer(id)
     suspend fun reconcileDelivery()=withContext(Dispatchers.IO) {bindingMutex.withLock {

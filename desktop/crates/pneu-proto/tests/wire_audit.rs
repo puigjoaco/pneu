@@ -84,6 +84,8 @@ fn every_known_field_rejects_wrong_types_null_and_duplicates() {
                             matches!(field.as_str(), "source_media_id" | "sensitive" | "folder")
                                 || (field == "resume" && payload.get("folder").is_none())
                         }
+                        0x35 => field == "seq",
+                        0x34 => matches!(field.as_str(),"emoji"|"thread"|"thread_ref"|"line2"|"suggest"|"due"),
                         0x33 => matches!(field.as_str(), "title" | "text" | "icon_png"),
                         0x20 => matches!(field.as_str(), "origin" | "sensitive"),
                         _ => false,
@@ -171,6 +173,8 @@ fn every_known_field_rejects_wrong_types_null_and_duplicates() {
         (0x30, "level charging"),
         (0x31, "action"),
         (0x32, "ringing"),
+        (0x34,"id op project emoji thread thread_ref line1 line2 suggest due created expiry"),
+        (0x35,"id created state until day seq"),
         (
             0x33,
             "action key app_package app_label time title text icon_png",
@@ -224,6 +228,7 @@ fn integer_tokens_and_bounds_for_every_numeric_field() {
         ("empty_begin", "created_at", 0, MAX_TIMESTAMP),
         ("clipboard_image_mesh", "hlc", 0, u64::MAX),
         ("clipboard_clear", "created_at", 0, MAX_TIMESTAMP),
+        ("alert_state_done", "seq", 0, MAX_TIMESTAMP),
         ("clipboard_mesh", "hlc", 0, u64::MAX),
         ("peer_settings", "hlc", 0, u64::MAX),
         (

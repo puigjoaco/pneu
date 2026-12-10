@@ -2,6 +2,7 @@
 pub const CAP_FILE_RESUME: &str = "file_resume_v1";
 pub const CAP_FOLDER: &str = "folder_v1";
 pub const CAP_BATTERY: &str = "battery_v1";
+pub const CAP_ALERT: &str = "alert_v1";
 pub const CAP_RING: &str = "ring_v1";
 pub const CAP_NOTIFICATIONS: &str = "notifications_v1";
 pub const FOLDER_MIME: &str = "application/vnd.pneu.folder";
@@ -357,5 +358,72 @@ impl FolderManifest {
             }
         }
         require(total == stream_size, "folder stream sum")
+    }
+}
+
+// Urgent, durable phone-owned alert. Times are UTC milliseconds.
+object_struct! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct AgentAlert {
+        pub id: Id,
+        pub op: String,
+        pub project: String,
+        pub line1: String,
+        pub created: u64,
+        pub expiry: u64,
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub emoji: Option<String>,
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub thread: Option<String>,
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub thread_ref: Option<String>,
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub line2: Option<String>,
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub suggest: Option<String>,
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub due: Option<String>,
+    }
+}
+object_struct! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct AgentAlertState {
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub seq: Option<u64>,
+        pub id: Id,
+        pub created: u64,
+        pub state: String,
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub until: Option<u64>,
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub day: Option<String>,
+    }
+}
+fn alert_text(s: &str, max: usize) -> Result<()> {
+    require(!s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control), "invalid alert text (line too long or control character)")
+}
+pub fn valid_alert_day(s: &str) -> bool {
+    let b=s.as_bytes();
+    if b.len()!=10 || b[4]!=b'-' || b[7]!=b'-' || b.iter().enumerate().any(|(i,b)| i!=4 && i!=7 && !b.is_ascii_digit()) {return false;}
+    let y=s[..4].parse::<u32>().unwrap_or(0);let m=s[5..7].parse::<u32>().unwrap_or(0);let d=s[8..].parse::<u32>().unwrap_or(0);
+    let days=match m {1|3|5|7|8|10|12=>31,4|6|9|11=>30,2=>if y%4==0 && (y%100!=0 || y%400==0) {29}else{28},_=>0};
+    y>0 && d>0 && d<=days
+}
+impl AgentAlert {
+    pub fn validate(&self) -> Result<()> {
+        require(matches!(self.op.as_str(), "show"|"withdraw"), "alert op")?;
+        alert_text(&self.project,128)?;alert_text(&self.line1,120)?;
+        for (v,max) in [(&self.emoji,16),(&self.thread,128),(&self.thread_ref,2048),(&self.line2,120),(&self.suggest,500)] {if let Some(v)=v {alert_text(v,max)?;}}
+        require(self.due.as_ref().is_none_or(|d|valid_alert_day(d)),"alert due")?;
+        require(self.created<=MAX_TIMESTAMP && self.expiry<=MAX_TIMESTAMP && self.expiry>self.created && self.expiry-self.created<=43_200_000,"alert lifetime (max 12 hours)")
+    }
+}
+impl AgentAlertState {
+    pub fn validate(&self) -> Result<()> {
+        require(self.created<=MAX_TIMESTAMP,"alert receipt creation")?;
+        require(self.seq.is_none_or(|s| s<=MAX_TIMESTAMP),"alert state sequence")?;
+        require(matches!(self.state.as_str(),"ringing"|"snoozed"|"calendar"|"done"|"withdrawn"|"expired"|"waiting_sleep"|"waiting_call"|"queued"),"alert state")?;
+        require((self.state=="snoozed")==self.until.is_some() && self.until.is_none_or(|v|v<=MAX_TIMESTAMP),"alert until")?;
+        require((self.state=="calendar")==self.day.is_some() && self.day.as_ref().is_none_or(|d|valid_alert_day(d)),"alert day")
     }
 }

@@ -17,14 +17,14 @@ import org.robolectric.annotation.Config
 class ResumeCatalogueTest {
     @Test fun versionTwelveMigrationRetainsReceiptsAndSpoolsAndCancelsSurviveDatabaseReopen()=runBlocking<Unit>(Dispatchers.IO) {
         val context=RuntimeEnvironment.getApplication();val name="resume-migration.db";context.deleteDatabase(name)
-        fun open()=Room.databaseBuilder(context,QueueDatabase::class.java,name).addMigrations(QueueMigrations.fileResume).build()
+        fun open()=Room.databaseBuilder(context,QueueDatabase::class.java,name).addMigrations(QueueMigrations.fileResume,QueueMigrations.agentAlerts, QueueMigrations.agentAlertRecovery, QueueMigrations.agentAlertQueueOrder).build()
         try {
             val first=open();first.queue().insert(Outgoing().apply {mediaId="payload";peerId="peer";transferId="id";size=42;automatic=false})
             first.queue().insertReceivedFile(ReceivedFile().apply {peerId="peer";transferId="done";state="complete";uri="public"})
             val view=first.openHelper.writableDatabase.query("SELECT sql FROM sqlite_master WHERE name='outgoing'").use {it.moveToFirst();it.getString(0)}
             first.close()
             SQLiteDatabase.openDatabase(context.getDatabasePath(name).absolutePath,null,SQLiteDatabase.OPEN_READWRITE).use {db->
-                db.execSQL("DROP VIEW outgoing")
+                db.execSQL("DROP VIEW outgoing");db.execSQL("DROP TABLE agent_alerts")
                 // Robolectric's bundled SQLite predates DROP COLUMN. Rebuild
                 // the two tables with their exact prior definitions instead.
                 fun remove(table:String,removed:Set<String>) {

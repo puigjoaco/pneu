@@ -4,6 +4,26 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 object QueueMigrations {
+    val agentAlertQueueOrder=object:Migration(15,16) {
+        override fun migrate(db:SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE agent_alerts ADD COLUMN queuedAt INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE agent_alerts SET queuedAt=CASE WHEN state='snoozed' THEN nextAt ELSE receivedAt END")
+        }
+    }
+
+    val agentAlertRecovery=object:Migration(14,15) {
+        override fun migrate(db:SupportSQLiteDatabase) {
+            for(column in listOf("observedRevision","stateSeq","finishedAt","calendarPending"))db.execSQL("ALTER TABLE agent_alerts ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE agent_alerts SET finishedAt=strftime('%s','now')*1000 WHERE state IN ('done','withdrawn','expired')")
+        }
+    }
+
+    val agentAlerts=object:Migration(13,14) {
+        override fun migrate(db:SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE agent_alerts(peerId TEXT NOT NULL,id TEXT NOT NULL,computer TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,calendarDay TEXT NOT NULL,receivedAt INTEGER NOT NULL,expiry INTEGER NOT NULL,nextAt INTEGER NOT NULL,eventId INTEGER NOT NULL,waitedSleep INTEGER NOT NULL,PRIMARY KEY(peerId,id))")
+        }
+    }
+
     private val legacyView get()=OutgoingView.SQL.replace("d.sentBytes AS sentBytes, d.resumable AS resumable, ","")
     val fileResume=object : Migration(12,13) {
         override fun migrate(db:SupportSQLiteDatabase) {

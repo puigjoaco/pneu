@@ -487,3 +487,24 @@ Python Pillow and `fusermount3`):
 CARGO_TARGET_DIR="$HOME/.cache/agent-scratch/pneu/clipboard-target" cargo build -p pneud --example received_files_offer
 python3 crates/pneud/tests/linux/clipboard_files_chrome.py "$HOME/.cache/agent-scratch/pneu/clipboard-target/debug/examples/received_files_offer"
 ```
+
+### Urgent agent alerts
+
+`alert_v1` adds a durable queue independent of Ring. Example:
+
+```sh
+pneud alert --project Build --thread Review --thread-ref opaque-reference \
+  --line1 'Review is ready' --line2 'Choose whether to proceed' --wait=300 --json
+pneud alert --status ALERT_ID --json
+pneud alert --withdraw ALERT_ID
+```
+
+Creation prints the alert id; `--id` updates a live alert. Optional `--emoji`,
+`--suggest` (500 characters) and `--due YYYY-MM-DD` travel unchanged. Each line
+allows 120 Unicode characters. New alerts replace the live alert with the same
+thread reference. Delivery retries across disconnect/restart until the phone
+reports a durable state. Expiry is 12 h. `--wait[=SECONDS]` (default/max 300)
+returns on snooze, Calendar, Done, withdrawal or expiry. Exit codes match
+sms-code: 0 outcome/queued, 1 failure, 2 usage, 4 timeout, 5 daemon unreachable.
+`--status` reads the retained phone outcome. No PC presence, reply delivery or
+Plasma agent notifications are included in this first part.

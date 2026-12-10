@@ -101,7 +101,7 @@ class SmsQueueTest {
     }
 
     @Test fun smsOnlyMobileConnectionDoesNotAdvertiseOrdinaryReceiveKinds() {
-        assertEquals(listOf("mesh","sms_v2","setup"),SmsReceiveCapabilities.forRoute(true,false,false))
+        assertEquals(listOf("mesh","sms_v2","setup","alert_v1"),SmsReceiveCapabilities.forRoute(true,false,false))
         assertFalse(SmsReceiveCapabilities.forRoute(true,false).contains("file_resume_v1"))
         assertTrue(SmsReceiveCapabilities.forRoute(false,false).contains("file_resume_v1"))
         for(caps in listOf(SmsReceiveCapabilities.forRoute(false,false),SmsReceiveCapabilities.forRoute(true,true))) {

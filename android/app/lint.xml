@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Spanish is intentionally scoped to the new urgent-alert feature.
+         Existing screens fall back to English; keep new alert resources checked. -->
+    <issue id="MissingTranslation">
+        <ignore path="src/main/res/values/strings.xml" />
+        <ignore path="src/main/res/values/strings_setup.xml" />
+        <ignore path="src/main/res/values/strings_receive.xml" />
+    </issue>
+</lint>

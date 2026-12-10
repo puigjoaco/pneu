@@ -703,6 +703,8 @@ pub enum Message {
     BatteryState(BatteryState),
     Ring(Ring),
     RingState(RingState),
+    Alert(AgentAlert),
+    AlertState(AgentAlertState),
     NotificationEvent(NotificationEvent),
 
     Ack(Ack),
@@ -732,6 +734,8 @@ impl Message {
             Self::BatteryState(_) => 0x30,
             Self::Ring(_) => 0x31,
             Self::RingState(_) => 0x32,
+            Self::Alert(_) => 0x34,
+            Self::AlertState(_) => 0x35,
             Self::NotificationEvent(_) => 0x33,
 
             Self::Ack(_) => 0x13,
@@ -910,6 +914,8 @@ impl Message {
                 m.level.is_some() == m.charging.is_some() && m.level.is_none_or(|l| l <= 100),
                 "invalid battery sample",
             )?,
+            Self::Alert(m) => m.validate()?,
+            Self::AlertState(m) => m.validate()?,
             Self::NotificationEvent(m) => m.validate()?,
             Self::Cancel(_) | Self::Ring(_) | Self::RingState(_) => {}
             Self::PairRequest(_)
