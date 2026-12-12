@@ -520,10 +520,11 @@ Google calendar; more than one account prompts once and remembers the choice.
 
 AI alerts settings include a five-second test, the optional sleep window and a
 quiet morning summary. The **Pneu sleep** Quick Settings tile toggles an explicit
-sleep signal. DND alone never implies sleep. `SleepGate` and the morning digest
-are isolated adapters for future phone testing. Pending alerts resume one at a
-time after sleep or a call; calls require no telephony permission. Reply and PC
-presence routing are reserved for later parts.
+sleep signal. DND alone never implies sleep. After the scheduled end, pending
+and new alerts wait for an unlocked, interactive phone, with no timeout. Pneu
+remembers that unlock through later locks and restarts. The existing 12-hour
+alert expiry still applies. Calls defer ringing until the call ends. Use the
+original thread for replies. Pneu only reports alert status to the computer.
 
 Platform limitation: on API 35+ an ordinary PC companion cannot change the global
 DND policy. The isolated `AgentAlertDnd` adapter avoids creating a lingering

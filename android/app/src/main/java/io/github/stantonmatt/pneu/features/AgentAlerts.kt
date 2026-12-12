@@ -51,12 +51,22 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
         override fun onSensorChanged(e:SensorEvent){covered=e.values[0]<e.sensor.maximumRange}
         override fun onAccuracyChanged(s:Sensor?,accuracy:Int){}
     }
-    private val screen=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){if(!covered)silence(false)}}
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> if (!covered) silence(false)
+                Intent.ACTION_USER_PRESENT -> refresh()
+            }
+        }
+    }
     private val callListener=AudioManager.OnModeChangedListener {refresh()}
     fun attach(scope:CoroutineScope) {
         if(owner!=null)return
         owner=scope
-        context.registerReceiver(screen,IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED)
+        val events = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_USER_PRESENT) }
+        // Both actions are protected broadcasts. USER_PRESENT comes from
+        // SystemUI, which can run under a different UID than the system.
+        context.registerReceiver(screen, events, Context.RECEIVER_EXPORTED)
         sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {sensors.registerListener(proximity,it,SensorManager.SENSOR_DELAY_NORMAL)}
         am.addOnModeChangedListener(context.mainExecutor,callListener)
         createChannels()

@@ -499,8 +499,8 @@ pneud alert --status ALERT_ID --json
 pneud alert --withdraw ALERT_ID
 ```
 
-Creation prints the alert id; `--id` updates a live alert. Optional `--emoji`,
-`--suggest` (500 characters) and `--due YYYY-MM-DD` travel unchanged. Each line
+Creation prints the alert id; `--id` updates a live alert. Optional `--emoji`
+and `--due YYYY-MM-DD` travel unchanged. Each line
 allows 120 Unicode characters. New alerts replace the live alert with the same
 thread reference. Delivery retries across disconnect/restart until the phone
 reports a durable state. Expiry is 12 h. `--wait[=SECONDS]` (default/max 300)

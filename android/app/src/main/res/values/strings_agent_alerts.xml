@@ -7,7 +7,6 @@
     <string name="agent_alert_later_60">1 hr</string>
     <string name="agent_alert_save_calendar">Save to Calendar</string>
     <string name="agent_alert_done">Done</string>
-    <string name="agent_alert_reply">Reply</string>
     <string name="agent_alert_position">%1$d of %2$d</string>
     <string name="agent_alert_withdrawn">Withdrawn</string>
     <string name="agent_alert_rings_again_at">Rings again at %1$s</string>
@@ -17,10 +16,6 @@
     <string name="agent_alert_tomorrow_all_day">Tomorrow, all day</string>
     <string name="agent_alert_save_failed">Couldn\'t save to Calendar</string>
     <string name="agent_alert_back">Back</string>
-    <string name="agent_alert_reply_hint">Write a reply</string>
-    <string name="agent_alert_clear">Clear text</string>
-    <string name="agent_alert_reply_sent">Reply sent</string>
-    <string name="agent_alert_reply_queued">Will send when %1$s is back online</string>
     <string name="agent_alert_done_snack">Done</string>
     <string name="agent_alerts_title">AI alerts</string>
     <string name="agent_alerts_pending">Pending</string>
@@ -31,10 +26,6 @@
     <string name="agent_alert_state_withdrawn">Withdrawn</string>
     <string name="agent_alert_rings_at">rings at %1$s</string>
     <string name="agent_alert_in_calendar">in Calendar</string>
-    <string name="agent_alert_replied">you replied</string>
-    <string name="agent_alert_reply_pending">reply waiting to send</string>
-    <string name="agent_alert_reply_failed">reply couldn\'t be delivered</string>
-    <string name="agent_alert_your_reply">Your reply · %1$s</string>
     <string name="agent_alert_today_time">Today, %1$s</string>
     <string name="agent_alert_yesterday_time">Yesterday, %1$s</string>
     <string name="agent_alert_summary_more">and %d more</string>

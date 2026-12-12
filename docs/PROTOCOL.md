@@ -1854,9 +1854,9 @@ without it Android's inexact idle scheduler may delay a repeat.
 SleepGate accepts a configurable off-by-default local time window and a separate
 explicit signal toggled by the Pneu sleep Quick Settings tile. The tile service
 is exported only behind BIND_QUICK_SETTINGS_TILE; ordinary apps cannot spoof it.
-It is isolated for a future Samsung automation adapter. Optional morning summary
-is one quiet digest of alerts that waited during sleep; pending alerts ring at
-the end of sleep independently of the summary.
+Once the window ends, pending and new alerts wait until the phone is unlocked
+and in use. Later locks do not restart this wait. Alert expiry still applies.
+The optional quiet morning summary follows the same wake condition.
 
 ## Phone notification mirroring
 

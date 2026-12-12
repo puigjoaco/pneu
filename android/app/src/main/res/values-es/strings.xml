@@ -7,7 +7,6 @@
     <string name="agent_alert_later_60">1 h</string>
     <string name="agent_alert_save_calendar">Guardar en Calendar</string>
     <string name="agent_alert_done">Ya lo hice</string>
-    <string name="agent_alert_reply">Responder</string>
     <string name="agent_alert_position">%1$d de %2$d</string>
     <string name="agent_alert_withdrawn">Retirado</string>
     <string name="agent_alert_rings_again_at">Vuelve a sonar a las %1$s</string>
@@ -17,10 +16,6 @@
     <string name="agent_alert_tomorrow_all_day">Mañana, todo el día</string>
     <string name="agent_alert_save_failed">No se pudo guardar en Calendar</string>
     <string name="agent_alert_back">Volver</string>
-    <string name="agent_alert_reply_hint">Escribe tu respuesta</string>
-    <string name="agent_alert_clear">Borrar texto</string>
-    <string name="agent_alert_reply_sent">Respuesta enviada</string>
-    <string name="agent_alert_reply_queued">Se enviará cuando %1$s se conecte</string>
     <string name="agent_alert_done_snack">Hecho</string>
     <string name="agent_alerts_title">Alertas de IA</string>
     <string name="agent_alerts_pending">Pendientes</string>
@@ -31,10 +26,6 @@
     <string name="agent_alert_state_withdrawn">Retirado</string>
     <string name="agent_alert_rings_at">suena a las %1$s</string>
     <string name="agent_alert_in_calendar">en Calendar</string>
-    <string name="agent_alert_replied">respondiste</string>
-    <string name="agent_alert_reply_pending">respuesta por enviar</string>
-    <string name="agent_alert_reply_failed">no se pudo entregar la respuesta</string>
-    <string name="agent_alert_your_reply">Tu respuesta · %1$s</string>
     <string name="agent_alert_today_time">Hoy, %1$s</string>
     <string name="agent_alert_yesterday_time">Ayer, %1$s</string>
     <string name="agent_alert_summary_more">y %d más</string>

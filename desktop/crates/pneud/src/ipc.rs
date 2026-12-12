@@ -1848,21 +1848,21 @@ mod agent_cli_tests {
 }
 
 static ALERT_WAITERS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(8);
-pub const ALERT_USAGE:&str="pneud alert --project NAME --line1 TEXT [--line2 TEXT] [--emoji EMOJI] [--thread NAME] [--thread-ref REF] [--suggest TEXT] [--due YYYY-MM-DD] [--id ID] [--wait[=SECONDS]] [--json]\npneud alert --withdraw ID [--json]\npneud alert --status ID [--wait[=SECONDS]] [--json] (alert_v1)";
+pub const ALERT_USAGE:&str="pneud alert --project NAME --line1 TEXT [--line2 TEXT] [--emoji EMOJI] [--thread NAME] [--thread-ref REF] [--due YYYY-MM-DD] [--id ID] [--wait[=SECONDS]] [--json]\npneud alert --withdraw ID [--json]\npneud alert --status ID [--wait[=SECONDS]] [--json] (alert_v1)";
 fn parse_alert_args(args:&[String])->Result<(Command,bool,u64)> {
     use std::collections::HashMap;
     let mut fields=HashMap::new();let mut json=false;let mut wait=0;let mut i=0;
     while i<args.len() {let arg=&args[i];i+=1;
         if arg=="--json" {ensure!(!json,"duplicate --json");json=true;continue;}
         if arg=="--wait" || arg.starts_with("--wait=") {wait=if arg=="--wait"{300}else{arg[7..].parse()?};ensure!((1..=300).contains(&wait),"wait must be 1..300 seconds");continue;}
-        ensure!(["--project","--line1","--line2","--emoji","--thread","--thread-ref","--suggest","--due","--id","--withdraw","--status"].contains(&arg.as_str()),"unknown alert option {arg}");
+        ensure!(["--project","--line1","--line2","--emoji","--thread","--thread-ref","--due","--id","--withdraw","--status"].contains(&arg.as_str()),"unknown alert option {arg}");
         let value=args.get(i).context("missing option value")?.clone();i+=1;ensure!(fields.insert(arg.clone(),value).is_none(),"duplicate {arg}");
     }
     for key in ["--withdraw","--status"] {if let Some(id)=fields.remove(key) {ensure!(fields.is_empty(),"cannot combine {key} with alert content");ensure!(key!="--withdraw" || wait==0,"cannot combine --withdraw with --wait");let id=Id::new(id)?;return Ok((if key=="--withdraw"{Command::AgentAlertWithdraw{id}}else{Command::AgentAlertStatus{id,wait_secs:wait}},json,wait));}}
     let now=crate::now_ms();let alert=pneu_proto::AgentAlert {
         id:Id::new(fields.remove("--id").unwrap_or_else(||crate::random_hex(16)))?,op:"show".into(),
         project:fields.remove("--project").context("--project required")?,line1:fields.remove("--line1").context("--line1 required")?,
-        emoji:fields.remove("--emoji"),thread:fields.remove("--thread"),thread_ref:fields.remove("--thread-ref"),line2:fields.remove("--line2"),suggest:fields.remove("--suggest"),due:fields.remove("--due"),created:now,expiry:now+43_200_000,
+        emoji:fields.remove("--emoji"),thread:fields.remove("--thread"),thread_ref:fields.remove("--thread-ref"),line2:fields.remove("--line2"),suggest:None,due:fields.remove("--due"),created:now,expiry:now+43_200_000,
     };
     ensure!(!alert.line1.contains(['\n','\r']) && alert.line2.as_ref().is_none_or(|s|!s.contains(['\n','\r'])),"at most two lines");
     ensure!(alert.line1.chars().count()<=120 && alert.line2.as_ref().is_none_or(|s|s.chars().count()<=120),"line too long (max 120 characters)");
@@ -1885,6 +1885,7 @@ mod agent_alert_cli_tests {
     fn agent_alert_cli_flags_and_limits() {
         let (command,json,wait)=parse_alert_args(&args(&["--project","Demo","--line1","Review needed","--thread-ref","opaque","--wait=30","--json"])).unwrap();
         assert!(json);assert_eq!(wait,30);assert!(matches!(command,Command::AgentAlert {alert,..} if alert.thread_ref.as_deref()==Some("opaque") && alert.expiry-alert.created==43_200_000));
+        assert!(parse_alert_args(&args(&["--project","Demo","--line1","Deadline","--suggest","yes"])).is_err());
         for values in [vec!["--project","Demo"],vec!["--project","Demo","--line1","a\nb"],vec!["--withdraw","bad"],vec!["--withdraw","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--wait=30"],vec!["--status","aa","--project","Demo"],vec!["--project","Demo","--line1","a","--wait=301"]]{assert!(parse_alert_args(&args(&values)).is_err());}
         assert!(parse_alert_args(&args(&["--project","Demo","--line1",&"😀".repeat(120)])).is_ok());
         assert!(parse_alert_args(&args(&["--project","Demo","--line1",&"x".repeat(121)])).is_err());

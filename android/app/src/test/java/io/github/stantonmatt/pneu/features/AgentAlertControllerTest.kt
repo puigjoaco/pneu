@@ -1,6 +1,10 @@
 package io.github.stantonmatt.pneu.features
 
 import android.app.Application
+import android.app.KeyguardManager
+import android.os.PowerManager
+import org.robolectric.Shadows.shadowOf
+import java.time.LocalDateTime
 import android.content.*
 import android.database.MatrixCursor
 import android.net.Uri
@@ -50,6 +54,65 @@ class AgentAlertControllerTest {
         try {body(app,provider)}finally {Dispatchers.resetMain();app.scope.cancel();app.database.close();scope.cancel();c.deleteDatabase("outgoing.db");file.delete()}
     }
     private fun payload(id:String,created:Long,op:String="show")=json("id" to id,"created" to created,"expiry" to created+43_200_000,"project" to "Test","line1" to "Test only","op" to op)
+    @Test fun sleepEndsOnlyAfterUnlockAndStaysOverAcrossRelockAndRestart() {
+        val context = RuntimeEnvironment.getApplication()
+        val gate = SleepGate(context)
+        val keyguard = shadowOf(context.getSystemService(KeyguardManager::class.java))
+        val power = shadowOf(context.getSystemService(PowerManager::class.java))
+        gate.settings.edit().putBoolean("sleep_window", true)
+            .putInt("sleep_start", 23 * 60).putInt("sleep_end", 9 * 60).apply()
+        val end = LocalDateTime.of(2026, 4, 3, 9, 0)
+        power.turnScreenOn(true)
+        assertTrue(gate.asleep(end.minusMinutes(15)))
+        keyguard.setKeyguardLocked(true)
+        assertTrue(gate.asleep(end))
+        assertTrue(gate.asleep(end.plusHours(2)))
+        keyguard.setKeyguardLocked(false)
+        power.turnScreenOn(false)
+        assertTrue(gate.asleep(end.plusHours(2)))
+        power.turnScreenOn(true)
+        assertFalse(gate.asleep(end.plusHours(2)))
+        keyguard.setKeyguardLocked(true)
+        val restarted = SleepGate(context)
+        assertFalse(restarted.asleep(end.plusHours(3)))
+        assertTrue(restarted.asleep(end.plusHours(14)))
+        assertTrue(restarted.asleep(end.plusDays(1).plusHours(1)))
+        gate.settings.edit().putBoolean("sleep_window", false).apply()
+        assertFalse(restarted.asleep(end.plusDays(1)))
+    }
+
+    @Test fun phoneInUseAtTheScheduledEndNeedsNoSecondUnlock() {
+        val context = RuntimeEnvironment.getApplication()
+        val gate = SleepGate(context)
+        gate.settings.edit().putBoolean("sleep_window", true)
+            .putInt("sleep_start", 23 * 60).putInt("sleep_end", 9 * 60).apply()
+        val end = LocalDateTime.of(2026, 4, 3, 9, 0)
+        shadowOf(context.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+        assertTrue(gate.asleep(end.minusMinutes(5)))
+        assertFalse(gate.asleep(end))
+    }
+
+    @Test fun daytimeSleepHoldsNewAlertsAndKeepsTheSameWakeCycleAcrossMidnight() {
+        val context = RuntimeEnvironment.getApplication()
+        val gate = SleepGate(context)
+        gate.settings.edit().putBoolean("sleep_window", true)
+            .putInt("sleep_start", 13 * 60).putInt("sleep_end", 15 * 60).apply()
+        val end = LocalDateTime.of(2026, 4, 3, 15, 0)
+        val alert = AgentAlert().apply { id = "late"; peerId = "pc"; expiry = 1234567 }
+        val machine = AgentAlertMachine()
+        val rows = listOf(alert)
+        val power = shadowOf(context.getSystemService(PowerManager::class.java))
+        power.turnScreenOn(false)
+        assertNull(machine.reconcile(rows, 1000, gate.asleep(end.plusHours(3)), false))
+        assertEquals("waiting_sleep", alert.state)
+        power.turnScreenOn(true)
+        assertSame(alert, machine.reconcile(rows, 2000, gate.asleep(end.plusHours(4)), false))
+        assertEquals("ringing", alert.state)
+        power.turnScreenOn(false)
+        assertFalse(gate.asleep(end.plusHours(10)))
+        assertTrue(gate.asleep(end.plusDays(1)))
+    }
+
     @Test fun offlineDoneThenUpdateAndWithdrawalRetainOutcomeAndAcknowledgeHighestRevision()=runBlocking<Unit>(Dispatchers.IO) {fixture {app,_->
         val now=System.currentTimeMillis();val id="01".repeat(16);val original=payload(id,now)
         app.database.agentAlerts().save(AgentAlert().apply {peerId="pc";this.id=id;payload=original.toString();state="done";expiry=now+43_200_000;finishedAt=now;stateSeq=1})
