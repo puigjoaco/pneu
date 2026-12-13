@@ -7,6 +7,17 @@ import java.time.*
 
 class AgentAlertMachineTest {
     private fun alert(id:String="a",at:Long=1000)=AgentAlert().apply {this.id=id;peerId="pc";receivedAt=at;expiry=at+43_200_000}
+    @Test fun alertHeaderIdentifiesTheThreadWithoutRepeatingTheProject() {
+        val row=alert()
+        row.payload="""{"project":"Office","emoji":"⚖️","thread":"  Case review  ","thread_ref":"private/id"}"""
+        assertEquals("⚖️ Case review",alertHeader(row))
+        row.payload="""{"project":"Office","thread":"Deadline"}"""
+        assertEquals("🔔 Deadline",alertHeader(row))
+        row.payload="""{"project":"Office","emoji":"⚖️"}"""
+        assertEquals("⚖️ Office",alertHeader(row))
+        row.payload="""{"project":"Office"}"""
+        assertEquals("🔔 Office",alertHeader(row))
+    }
     @Test fun ringAndSilenceRepeatWithoutLimit() {
         val m=AgentAlertMachine();val a=alert();val rows=listOf(a)
         assertSame(a,m.reconcile(rows,1000,false,false));assertEquals("ringing",a.state);assertEquals(61000,a.nextAt)

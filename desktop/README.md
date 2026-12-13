@@ -493,15 +493,20 @@ python3 crates/pneud/tests/linux/clipboard_files_chrome.py "$HOME/.cache/agent-s
 `alert_v1` adds a durable queue independent of Ring. Example:
 
 ```sh
-pneud alert --project Build --thread Review --thread-ref opaque-reference \
+pneud alert --project Office --emoji "⚖️" --thread "Case review" --thread-ref opaque-reference \
   --line1 'Review is ready' --line2 'Choose whether to proceed' --wait=300 --json
 pneud alert --status ALERT_ID --json
 pneud alert --withdraw ALERT_ID
 ```
 
-Creation prints the alert id; `--id` updates a live alert. Optional `--emoji`
-and `--due YYYY-MM-DD` travel unchanged. Each line
-allows 120 Unicode characters. New alerts replace the live alert with the same
+Creation prints the alert id. `--id` updates a live alert. The desktop and
+phone show the project emoji, one space and the thread title, e.g. **⚖️ Case review**.
+If the thread is missing, the project name is used. Choose a title safe for
+the lock screen. An explicit `--emoji` overrides the optional private
+`project-emojis.json` beside the sending daemon's `config.toml`. This JSON
+object maps exact project names to icons, e.g. `{"Office":"⚖️"}`. Only the
+selected icon is sent. If none is available, the display uses 🔔.
+Optional `--due YYYY-MM-DD` travels unchanged. Each line allows 120 Unicode characters. New alerts replace the live alert with the same
 thread reference. Delivery retries across disconnect/restart until the phone
 reports a durable state. Expiry is 12 h. `--wait[=SECONDS]` (default/max 300)
 returns on snooze, Calendar, Done, withdrawal or expiry. Exit codes match

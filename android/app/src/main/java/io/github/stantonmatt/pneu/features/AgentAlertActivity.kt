@@ -127,10 +127,7 @@ class AgentAlertActivity:ComponentActivity() {
     val c=LocalPneuColors.current;val ringing=row.state=="ringing";val withdrawn=row.state=="withdrawn"
     val r=androidx.compose.ui.platform.LocalResources.current
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bg).systemBarsPadding().padding(horizontal=24.dp)) {
-        val height=maxHeight;val width=maxWidth
-        val content=com.google.gson.JsonParser.parseString(row.payload).asJsonObject
-        val project=listOfNotNull(content["emoji"]?.asString,content["project"]?.asString).joinToString(" ")
-        val thread=content["thread"]?.asString
+        val height=maxHeight
         val textSize=if(height<750.dp || alertLines(row).length>170)22.sp else 26.sp
         if(total>1)Text(r.getString(R.string.agent_alert_position,position,total),Modifier.align(Alignment.TopCenter).padding(top=16.dp),style=PneuType.caption,color=c.text2)
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(top=if(height<700.dp)56.dp else 110.dp),horizontalAlignment=Alignment.CenterHorizontally) {
@@ -140,10 +137,7 @@ class AgentAlertActivity:ComponentActivity() {
                 }
             }
             Spacer(Modifier.height(20.dp))
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center) {
-                Text(project,Modifier.widthIn(max=if(thread==null)width else width*.62f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=17.sp,fontWeight=FontWeight.SemiBold,color=c.text2)
-                if(thread!=null)Text(" · $thread",Modifier.weight(1f,fill=false),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=17.sp,fontWeight=FontWeight.SemiBold,color=c.text2)
-            }
+            Text(alertHeader(row),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=17.sp,fontWeight=FontWeight.SemiBold,color=c.text2)
             Spacer(Modifier.height(14.dp))
             Column(Modifier.heightIn(max=if(ringing){if(height<700.dp)190.dp else 300.dp}else (height-(if(height<700.dp)56.dp else 110.dp)-(if(height<700.dp)140.dp else 224.dp)-288.dp).coerceAtLeast(80.dp)).then(if(!ringing)Modifier.verticalScroll(rememberScrollState())else Modifier),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 alertLines(row).split('\n').forEach {Text(it,fontSize=textSize,lineHeight=(textSize.value+6).sp,fontWeight=FontWeight.SemiBold,color=c.text,textAlign=TextAlign.Center)}

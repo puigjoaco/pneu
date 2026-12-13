@@ -259,7 +259,12 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
     companion object {const val RING_ID=90}
 }
 class AgentAlertSilenceReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){c.graph.agentAlerts.silence(false)}}
-internal fun alertHeader(row:AgentAlert):String=JsonParser.parseString(row.payload).asJsonObject.let {o->listOfNotNull(o["emoji"]?.asString,o["project"]?.asString).joinToString(" ")+(o["thread"]?.asString?.let {" · $it"} ?: "")}
+internal fun alertHeader(row:AgentAlert):String {
+    val content=JsonParser.parseString(row.payload).asJsonObject
+    val emoji=content["emoji"]?.asString?.trim() ?: "🔔"
+    val thread=content["thread"]?.asString ?: content["project"].asString
+    return "$emoji ${thread.trim()}"
+}
 internal fun alertLines(row:AgentAlert):String=JsonParser.parseString(row.payload).asJsonObject.let {o->listOfNotNull(o["line1"]?.asString,o["line2"]?.asString).joinToString("\n")}
 internal fun alertTime(time:Long)=Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
 

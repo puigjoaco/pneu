@@ -161,6 +161,12 @@ fn thread_link(alert: &AgentAlert) -> Option<String> {
     Some(format!("t3code://threads/{}/{encoded}", route.environment))
 }
 
+fn alert_header(alert: &AgentAlert) -> String {
+    let emoji = alert.emoji.as_deref().unwrap_or("🔔").trim();
+    let thread = alert.thread.as_deref().unwrap_or(&alert.project).trim();
+    format!("{emoji} {thread}")
+}
+
 const SERVICE: &str = "org.freedesktop.Notifications";
 async fn owner(bus: &zbus::Connection) -> Result<String> {
     let dbus = zbus::fdo::DBusProxy::new(bus).await?;
@@ -176,7 +182,7 @@ async fn post(proxy: &zbus::Proxy<'_>, alert: &AgentAlert, linked: bool) -> Resu
         ("resident", Value::from(true)),
         ("category", Value::from("pneu.alert")),
     ]);
-    let summary = format!("Urgente · {}", alert.project);
+    let summary = alert_header(alert);
     let mut body = escape(&alert.line1);
     if let Some(detail) = &alert.line2 {
         body.push('\n');
@@ -331,10 +337,23 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "id":"ab".repeat(16),"op":"show","project":"Trámites","line1":"Vence un plazo hoy",
             "line2":"Falta tu firma · ver T3","created":now,"expiry":now+60_000,
-            "thread_ref":"mcp:launch:example%3A1/matter",
+            "emoji":"⚖️","thread":"Revision Causas","thread_ref":"mcp:launch:example%3A1/matter",
             "desktop":{"environment":"env-1","targets":[]}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn alert_header_identifies_the_thread_without_repeating_the_project() {
+        let mut alert = sample();
+        alert.thread = Some("  Case review  ".into());
+        assert_eq!(alert_header(&alert), "⚖️ Case review");
+        alert.emoji = None;
+        assert_eq!(alert_header(&alert), "🔔 Case review");
+        alert.thread = None;
+        assert_eq!(alert_header(&alert), "🔔 Trámites");
+        alert.emoji = Some("⚖️".into());
+        assert_eq!(alert_header(&alert), "⚖️ Trámites");
     }
 
     #[test]

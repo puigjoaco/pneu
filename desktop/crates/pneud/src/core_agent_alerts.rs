@@ -20,6 +20,19 @@ impl Core {
         // Routing is a local opt-in, never a caller-supplied recipient list.
         alert.desktop = self.desktop_route().cloned();
         alert.validate()?;
+        // Only the selected icon travels with the alert. A broken optional map
+        // must never stop delivery of an otherwise valid urgent alert.
+        if alert.emoji.is_none() {
+            let path = self.paths.config.with_file_name("project-emojis.json");
+            if let Ok(bytes) = tokio::fs::read(path).await
+                && let Ok(mut icons) = serde_json::from_slice::<HashMap<String, String>>(&bytes)
+            {
+                alert.emoji = icons.remove(&alert.project);
+                if alert.validate().is_err() {
+                    alert.emoji = None;
+                }
+            }
+        }
         let id = alert.id.clone();
         self.store.call(move |db| {
             let tx=db.transaction()?;
@@ -228,6 +241,28 @@ mod tests {
         let peer = Id::new(crate::random_hex(16))?;
         Ok((dir, core, peer))
     }
+    #[tokio::test]
+    async fn agent_alert_uses_only_the_matching_project_emoji_unless_explicit() -> Result<()> {
+        let (_dir, core, peer) = fixture().await?;
+        let path = core.paths.config.with_file_name("project-emojis.json");
+        std::fs::write(&path, r#"{"Demo":"⚖️","Other":"📦","Bad":" "}"#)?;
+        let mut explicit = alert(None);
+        explicit.emoji = Some("📅".into());
+        core.agent_alert(alert(None)).await?;
+        core.agent_alert(explicit).await?;
+        let mut bad = alert(None);
+        bad.project = "Bad".into();
+        core.agent_alert(bad).await?;
+        std::fs::write(path, "{")?;
+        core.agent_alert(alert(None)).await?;
+        let out = core.outgoing_agent_alerts(peer).await?;
+        assert_eq!(
+            out.iter().map(|a| a.emoji.as_deref()).collect::<Vec<_>>(),
+            [Some("⚖️"), Some("📅"), None, None]
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn agent_alert_only_forwards_the_configured_unchanged_route() -> Result<()> {
         let (_dir, core, peer) = fixture().await?;

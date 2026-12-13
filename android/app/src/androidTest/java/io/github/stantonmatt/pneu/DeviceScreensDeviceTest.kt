@@ -90,6 +90,16 @@ class DeviceScreensDeviceTest {
             }
         }
     }
+    @Test fun urgentAlertOrigin() {
+        // Render only the screen with synthetic data. No alert service, sound or transport.
+        val row=AgentAlert().apply {
+            state="ringing"
+            payload="""{"project":"Demo","emoji":"⚖️","thread":"Revision Causas","line1":"Vence un plazo hoy","line2":"Falta tu firma · ver T3"}"""
+        }
+        show { AgentAlertScreen(row,1,1,false,"",{},{},{},{},{}) }
+        compose.onNodeWithText("⚖️ Revision Causas").assertIsDisplayed()
+        capture("urgent-alert-origin")
+    }
     private suspend fun prefs(vararg peers:Peer,paused:Boolean=false,screenshots:Boolean=true)=
         app.preferences.read().copy(setup=true,peer=peers.first(),peers=peers.toList(),paused=paused,screenshots=screenshots,photos=false,recordings=false)
     private fun row(id:String,peer:Peer,state:String,kind:String="screenshot",minutes:Int=0,size:Long=2400000,error:String="",block:Outgoing.()->Unit={})=Outgoing().apply {
