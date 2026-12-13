@@ -52,6 +52,8 @@ rustix = { version = "1", features = ["fs", "process", "event", "system"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 cpp = "=0.5.11"
 qttypes = { version = "=0.2.12", default-features = false }
 i-slint-backend-qt = { version = "=1.15.1", features = ["enable"] }

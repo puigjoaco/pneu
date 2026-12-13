@@ -1860,6 +1860,7 @@ fn parse_alert_args(args:&[String])->Result<(Command,bool,u64)> {
     }
     for key in ["--withdraw","--status"] {if let Some(id)=fields.remove(key) {ensure!(fields.is_empty(),"cannot combine {key} with alert content");ensure!(key!="--withdraw" || wait==0,"cannot combine --withdraw with --wait");let id=Id::new(id)?;return Ok((if key=="--withdraw"{Command::AgentAlertWithdraw{id}}else{Command::AgentAlertStatus{id,wait_secs:wait}},json,wait));}}
     let now=crate::now_ms();let alert=pneu_proto::AgentAlert {
+        desktop:None,
         id:Id::new(fields.remove("--id").unwrap_or_else(||crate::random_hex(16)))?,op:"show".into(),
         project:fields.remove("--project").context("--project required")?,line1:fields.remove("--line1").context("--line1 required")?,
         emoji:fields.remove("--emoji"),thread:fields.remove("--thread"),thread_ref:fields.remove("--thread-ref"),line2:fields.remove("--line2"),suggest:None,due:fields.remove("--due"),created:now,expiry:now+43_200_000,

@@ -39,6 +39,13 @@ Clearing Android app storage or uninstalling removes its private data. Uninstall
 
 Pneu runs in the tray or menu bar; closing the window keeps it running. Choose Quit Pneu to stop it. macOS and packaged Windows start at sign-in by default after first launch; turn off Open at login in Settings or use system startup settings (Windows Settings → Apps → Startup). Linux's installer enables a user service; disable it with `systemctl --user disable --now pneud.service`.
 
+With desktop urgent notices enabled, the phone shares each pending alert and
+its thread reference with the paired computers whose certificate fingerprints
+the sender explicitly listed. A computer can report that it displayed the
+alert and is still in use. These reports expire in memory. Pneu uses the
+compositor's idle and resume events without recording keys or pointer positions.
+A click passes the sender's environment and thread ID to the local T3 Code handler.
+
 Notifications may show file names, received text previews, SMS and mirrored phone notifications. SMS notifications remain enabled by the per-phone Receive SMS switch, and mirrored phone notifications are controlled on the phone; Show notifications controls received files and clipboard previews. Turning off Show notifications in Settings stops those routine notifications, but alerts about failed transfers or saves can still name the file; use your system's notification settings to hide all of them.
 
 For privacy questions, [open a GitHub issue](https://github.com/StantonMatt/pneu/issues). Issues are public: do not include private content, pairing codes or keys.

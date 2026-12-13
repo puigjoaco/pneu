@@ -12,7 +12,7 @@ internal class AgentAlertMachine {
     var total=0
     fun key(row:AgentAlert)="${row.peerId}:${row.id}"
     fun live(row:AgentAlert)=row.state !in setOf("calendar","done","withdrawn","expired")
-    fun reconcile(rows:List<AgentAlert>,now:Long,sleep:Boolean,call:Boolean,visible:Boolean=false):AgentAlert? {
+    fun reconcile(rows:List<AgentAlert>,now:Long,sleep:Boolean,call:Boolean,visible:Boolean=false,desktop:Map<String,Long> = emptyMap()):AgentAlert? {
         for(row in rows) {
             if(row.queuedAt==0L)row.queuedAt=if(row.state=="snoozed")row.nextAt else row.receivedAt
             if(live(row) && row.expiry<=now){row.state="expired";row.nextAt=0}
@@ -21,13 +21,17 @@ internal class AgentAlertMachine {
                 row.state=="snoozed" && row.nextAt>now->{}
                 sleep->{row.state="waiting_sleep";row.waitedSleep=true}
                 call->{row.state="waiting_call"}
-                row.state in setOf("waiting_sleep","waiting_call")->row.state="queued"
+                key(row) in desktop && !(row.state in setOf("silenced","between_rings") && row.nextAt>now)->{
+                    row.state="waiting_pc";row.nextAt=0
+                }
+                row.state in setOf("waiting_sleep","waiting_call","waiting_pc")->row.state="queued"
             }
         }
         if(sleep || call)return null
-        var current=rows.find {key(it)==active && live(it) && !(it.state=="snoozed" && it.nextAt>now)}
+        val pending=rows.filter {live(it) && it.state!="waiting_pc" && (it.state!="snoozed" || it.nextAt<=now)}
+        var current=pending.find {key(it)==active}
         if(current==null) {
-            val ready=rows.filter {live(it) && (it.state!="snoozed" || it.nextAt<=now)}.sortedBy {it.queuedAt}
+            val ready=pending.sortedBy {it.queuedAt}
             // A durable cycle owner precedes queued work, including after process death.
             current=ready.firstOrNull {it.state in setOf("ringing","silenced","between_rings")} ?: ready.firstOrNull()
             if(current==null){active=null;position=0;total=0;handoffSilenced=false;return null}
@@ -39,8 +43,8 @@ internal class AgentAlertMachine {
         if(current.state=="queued"){current.state="ringing";current.nextAt=now+RING}
         if(current.state=="ringing" && now>=current.nextAt){current.state=if(visible)"silenced" else "between_rings";current.nextAt+=REPEAT}
         if(current.state in setOf("silenced","between_rings","snoozed") && now>=current.nextAt){current.state="ringing";current.nextAt=now+RING}
-        for(row in rows)if(key(row)!=active && live(row) && (row.state!="snoozed" || row.nextAt<=now))row.state="queued"
-        total=position+rows.count {live(it) && key(it)!=active && it.state!="snoozed"}
+        for(row in pending)if(key(row)!=active)row.state="queued"
+        total=position+pending.size-1
         return current
     }
     fun silence(row:AgentAlert,now:Long,visible:Boolean,covered:Boolean=false) {
@@ -78,7 +82,7 @@ internal class AgentCallGate {
 }
 
 /** Only an explicit Later choice is an outcome; touching the surface keeps --wait pending. */
-internal fun agentAlertReportedState(state:String)=if(state in setOf("silenced","between_rings"))"queued" else state
+internal fun agentAlertReportedState(state:String)=if(state in setOf("silenced","between_rings","waiting_pc"))"queued" else state
 
 /** Explicit local rehearsal: no DAO, sleep/call gates, Calendar or repeat scheduling. */
 internal class AgentAlertTestSession {

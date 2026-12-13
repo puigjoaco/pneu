@@ -507,6 +507,11 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
         state.value = LinkState("Connected", network.label(endpoint.tailscale), if (attempt != null) "Paired with ${attempt.invitation.name}" else "",cellular=network.mobile,pairingPin=if(attempt!=null)attempt.invitation.fingerprint else "",pairingGeneration=sessionBinding.generation,capabilities=capabilities)
         val phoneAuthority=requireNotNull(freezeSession(sessionBinding))
         val alertNegotiated=mesh && CAP_ALERT in capabilities
+        val desktopNegotiated=alertNegotiated && CAP_DESKTOP_ALERT in ownCapabilities &&
+            CAP_DESKTOP_ALERT in capabilities && hello.body["role"]?.asString=="computer"
+        val desktopSender=if(desktopNegotiated)launch {
+            app.agentAlerts.desktops.publish(phoneAuthority) {sendPhoneState(phoneAuthority,it)}
+        }else null
         val alertSender=if(alertNegotiated)launch {
             app.agentAlerts.records.collect {rows->
                 for(row in rows.filter {it.peerId==sessionBinding.pcId})sendPhoneState(phoneAuthority,Frame.Control(Type.ALERT_STATE,app.agentAlerts.wireState(row)))
@@ -969,8 +974,13 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                         else app.forgetBinding(boundPeer,sessionBinding.phoneId,internalOutcome=sessionOutcome,remoteUnpair=true)
                         throw RemoteError("closing")
                     }
+                    Type.ALERT_VISIBLE -> {
+                        if(!desktopNegotiated || !ownsSession(phoneAuthority))throw RemoteError("unexpected_message")
+                        if(app.agentAlerts.desktops.report(phoneAuthority,frame.body["id"].asString,
+                            frame.body["shown"].asBoolean,SystemClock.elapsedRealtime()))app.agentAlerts.refresh()
+                    }
                     Type.ALERT -> {
-                        if(!alertNegotiated)throw RemoteError("unexpected_message")
+                        if(!alertNegotiated || frame.body.has("desktop") && !desktopNegotiated)throw RemoteError("unexpected_message")
                         val row=app.withBinding(sessionBinding) {
                             if(!ownsSession(phoneAuthority))throw RemoteError("closing")
                             app.agentAlerts.receive(sessionBinding.pcId,hello.body["name"].asString,frame.body)
@@ -996,7 +1006,10 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                     else -> { send(Frame.Control(Type.ERROR, json("code" to "unexpected_message"))); throw RemoteError("unexpected_message") }
                 }
             }
-        } finally { alertSender?.cancel();batterySender?.cancel();ringSender?.cancel();ringPolicy.cancel();closeSocket(ssl); notificationSender?.cancel(); monitor.cancel();smsSender.cancel();smsReceipt=null; sender.cancel(); textSender.cancel(); writeWatchdog.cancel();settingsSender?.cancel();membersSender?.cancel();receiveWatchdog.cancel();receiveWake.close();fileLane.close();fileWorker.cancel()
+        } finally {
+            desktopSender?.cancel()
+            if(desktopNegotiated && app.agentAlerts.desktops.disconnect(phoneAuthority))app.agentAlerts.refresh()
+            alertSender?.cancel();batterySender?.cancel();ringSender?.cancel();ringPolicy.cancel();closeSocket(ssl); notificationSender?.cancel(); monitor.cancel();smsSender.cancel();smsReceipt=null; sender.cancel(); textSender.cancel(); writeWatchdog.cancel();settingsSender?.cancel();membersSender?.cancel();receiveWatchdog.cancel();receiveWake.close();fileLane.close();fileWorker.cancel()
             withContext(NonCancellable) {
                 state.update {it.copy(incoming=null)}
                 runCatching {fileWorker.join()};cancelledFiles.clear()
@@ -1179,6 +1192,10 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                 val current=readPrefs()
                 if(activeEndpoint?.let {endpointAllowed(current,it)}!=true)return@withBinding null
                 when(frame.type) {
+                    Type.ALERT -> if(CAP_DESKTOP_ALERT in capabilities && CAP_DESKTOP_ALERT in ownCapabilities) {
+                        if(frame.body["op"].asString=="withdraw")frame
+                        else app.agentAlerts.desktops.current(binding,frame.body["id"].asString)
+                    }else null
                     Type.ALERT_STATE -> if(CAP_ALERT in capabilities) {
                         app.agentAlerts.currentWireState(binding.pcId,frame.body["id"].asString)?.let {Frame.Control(Type.ALERT_STATE,it)}
                     } else null

@@ -705,6 +705,7 @@ pub enum Message {
     RingState(RingState),
     Alert(AgentAlert),
     AlertState(AgentAlertState),
+    AlertVisible(AlertVisible),
     NotificationEvent(NotificationEvent),
 
     Ack(Ack),
@@ -736,6 +737,7 @@ impl Message {
             Self::RingState(_) => 0x32,
             Self::Alert(_) => 0x34,
             Self::AlertState(_) => 0x35,
+            Self::AlertVisible(_) => 0x36,
             Self::NotificationEvent(_) => 0x33,
 
             Self::Ack(_) => 0x13,
@@ -916,6 +918,7 @@ impl Message {
             )?,
             Self::Alert(m) => m.validate()?,
             Self::AlertState(m) => m.validate()?,
+            Self::AlertVisible(_) => {},
             Self::NotificationEvent(m) => m.validate()?,
             Self::Cancel(_) | Self::Ring(_) | Self::RingState(_) => {}
             Self::PairRequest(_)

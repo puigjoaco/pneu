@@ -238,7 +238,7 @@ impl Core {
             .into_iter()
             .map(|i| SocketAddr::new(i.ip, self.bound_port()).to_string())
             .collect();
-        let hello = Hello {
+        let mut hello = Hello {
             setup: Some(self.store.setup_hello(None, SetupScope::Enabled)),
             sms_activated: None,
             version: 1,
@@ -262,6 +262,9 @@ impl Core {
                 pneu_proto::CAP_SMS.into(),
             ],
         };
+        if self.desktop_route().is_some() {
+            hello.capabilities.push(CAP_DESKTOP_ALERT.into());
+        }
         #[cfg(test)]
         let hello = if self.setup_test_capability.load(Ordering::SeqCst) {
             hello

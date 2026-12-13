@@ -4,7 +4,7 @@ import com.google.gson.JsonObject
 import java.time.LocalDate
 
 object AgentAlertWire {
-    val fields=setOf("id","op","project","emoji","thread","thread_ref","line1","line2","suggest","due","created","expiry")
+    val fields=setOf("id","op","project","emoji","thread","thread_ref","line1","line2","suggest","due","created","expiry","desktop")
     private fun text(o:JsonObject,key:String,max:Int):String=ExtensionWire.string(o[key],max*4).also {
         require(it.isNotBlank() && it.codePointCount(0,it.length)<=max && it.none(Char::isISOControl)) {"Invalid alert $key"}
     }
@@ -16,6 +16,12 @@ object AgentAlertWire {
             text(o,"project",128);text(o,"line1",120)
             for((key,max) in listOf("emoji" to 16,"thread" to 128,"thread_ref" to 2048,"line2" to 120,"suggest" to 500))if(o.has(key))text(o,key,max)
             if(o.has("due"))require(day(ExtensionWire.string(o["due"],10)))
+            if(o.has("desktop")) {
+                val desktop=o.getAsJsonObject("desktop")
+                require(ExtensionWire.string(desktop["environment"],128).matches(Regex("[A-Za-z0-9_-]+")))
+                val targets=desktop.getAsJsonArray("targets")
+                require(targets.size()<=16 && targets.all { ExtensionWire.string(it,64).matches(Regex("[0-9a-f]{64}")) })
+            }
             val created=ExtensionWire.number(o["created"],MAX_TIMESTAMP);val expiry=ExtensionWire.number(o["expiry"],MAX_TIMESTAMP)
             require(expiry>created && expiry-created<=43_200_000)
         }else {

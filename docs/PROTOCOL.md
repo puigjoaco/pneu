@@ -455,6 +455,7 @@ objects are lowercase snake_case; these names are not carried on the wire.
 | `33` (51) | NOTIFICATION_EVENT | Phone clear/upsert/remove |
 | `34` (52) | ALERT | Durable computer urgent alert / withdrawal |
 | `35` (53) | ALERT_STATE | Phone authoritative alert receipt/state |
+| `36` (54) | ALERT_VISIBLE | Temporary desktop display report |
 | `7f` | ERROR | Fatal error or graceful close; then close TLS |
 
 The following JSON Schema (2020-12) defines the control payloads. Select the
@@ -654,6 +655,10 @@ unique known fields or filename safety).
         "emoji":{"type":"string","minLength":1,"maxLength":16},
         "thread":{"type":"string","minLength":1,"maxLength":128},
         "thread_ref":{"type":"string","minLength":1,"maxLength":2048},
+        "desktop":{"type":"object","required":["environment","targets"],"properties":{
+          "environment":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}$"},
+          "targets":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/hash"}}
+        }},
         "line1":{"type":"string","minLength":1,"maxLength":120},
         "line2":{"type":"string","minLength":1,"maxLength":120},
         "suggest":{"type":"string","minLength":1,"maxLength":500},
@@ -661,6 +666,10 @@ unique known fields or filename safety).
         "created":{"type":"integer","minimum":0,"maximum":9007199254740991},
         "expiry":{"type":"integer","minimum":1,"maximum":9007199254740991}
       }
+    },
+    "alert_visible": {
+      "type":"object","required":["id","shown"],
+      "properties":{"id":{"$ref":"#/$defs/id"},"shown":{"type":"boolean"}}
     },
     "alert_state": {
       "type":"object","required":["id","created","state"],
@@ -732,7 +741,7 @@ the same except for labelling.
 in its configured folder. The receiver does not keep a copy; the sender retries. Each capability is 1–64 UTF-8 bytes; at most 16
 unique entries. Defined capabilities are `files`, `clipboard_text`,
 `clipboard_image`, `mesh`, `setup`, `file_resume_v1`, `folder_v1`,
-`battery_v1`, `ring_v1`, `alert_v1`, `notifications_v1`, `sms_v2`. Advertising `clipboard_image` requires `files`;
+`battery_v1`, `ring_v1`, `alert_v1`, `alert_pc_v1`, `notifications_v1`, `sms_v2`. Advertising `clipboard_image` requires `files`;
 `setup` requires `mesh` and the HELLO setup object above. Capabilities
 mean ability/willingness to receive that feature, not permission to bypass local
 settings. Send a feature only if the receiving HELLO advertises it. Both sides
@@ -751,7 +760,8 @@ without new message types. Codec support alone is not receive capability.
 | `file_resume_v1` | Both endpoints, requires `files`; bilateral support enables `resume:true`, READY and CANCEL. Capability alone never makes a BEGIN resumable. |
 | `folder_v1` | Receiver, requires `files` + `file_resume_v1`; folder sending also requires bilateral resume. Sender need not advertise folder reception. Android gate: Folder streams below. |
 | `battery_v1` | Receiving computer; phone sends only to that computer. |
-| `alert_v1` | Both peers advertise; computer sends ALERT, phone sends ALERT_STATE; requires mesh |
+| `alert_v1` | Both peers advertise. Computer sends ALERT, phone sends ALERT_STATE. Requires mesh |
+| `alert_pc_v1` | Both peers also advertise this extension. Phone offers ALERT to named computers, which return ALERT_VISIBLE |
 | `ring_v1` | Phone advertises only while global Allow ringing is on; computer advertises to declare RING_STATE receive support. Commands and state require bilateral support. This prevents broadcasting a new message type to legacy computers. |
 | `notifications_v1` | Receiving computer; never grants phone-side access by itself. |
 
@@ -1782,7 +1792,26 @@ This generic extension requires `mesh`, an authenticated computer/phone link,
 and `alert_v1` in both HELLOs. Never send these frames to older peers. Alerts
 are available on mobile data even when ordinary content is Wi-Fi-only, including
 the SMS-only transport route. They do not depend on Ring willingness or DND.
-`thread_ref` is opaque; Pneu does not parse it or integrate with an agent service.
+The phone treats `thread_ref` as opaque. The optional Linux action interprets
+`THREAD_ID/MATTER` solely to construct a local T3 Code link.
+
+With `alert_pc_v1` negotiated, a computer may include `desktop` in ALERT.
+It contains a T3 `environment` (1–128 ASCII letters, digits, hyphens or
+underscores) and `targets` (up to 16 SHA-256 computer certificate fingerprints).
+The phone offers each live, due alert to authenticated, listed computers
+with the extension. These reverse ALERT frames have a fresh opaque display
+id per revision and snooze cycle, empty targets and no suggestion. The phone
+retries offers every five seconds while awake and withdraws obsolete ids
+with a content-free placeholder. A receiver retires a notice on withdrawal,
+expiry or session loss. It does not depend on the phone staying awake.
+
+ALERT_VISIBLE (`36`) carries the display `id` and boolean `shown`. The phone
+allows three seconds for initial display. After posting, each active computer
+renews its claim every five seconds, including after manual dismissal while active.
+Leaving releases that session's claim. A lost renewal expires after 15 seconds.
+Any live claim holds phone sound without a click deadline. The phone applies
+sleep, call, expiry and snooze policy independently and reports desktop waiting
+as `queued`. Only ALERT_STATE acknowledges durable delivery.
 
 ALERT (`34`) is an object with required `id` (32 lowercase hex), `op` (`show` or
 `withdraw`), `project` (1–128 Unicode scalar values), `line1` (1–120), `created`

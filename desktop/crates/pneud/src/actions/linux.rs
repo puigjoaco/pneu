@@ -1355,7 +1355,7 @@ async fn show_files(
 pub async fn open_uri(uri: &str, connection: &zbus::Connection) -> Result<()> {
     begin_open_uri(uri, connection, None).await.await
 }
-async fn begin_open_uri(
+pub(crate) async fn begin_open_uri(
     uri: &str,
     connection: &zbus::Connection,
     activation_token: Option<&str>,

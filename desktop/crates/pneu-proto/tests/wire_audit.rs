@@ -85,7 +85,7 @@ fn every_known_field_rejects_wrong_types_null_and_duplicates() {
                                 || (field == "resume" && payload.get("folder").is_none())
                         }
                         0x35 => field == "seq",
-                        0x34 => matches!(field.as_str(),"emoji"|"thread"|"thread_ref"|"line2"|"suggest"|"due"),
+                        0x34 => matches!(field.as_str(),"emoji"|"thread"|"thread_ref"|"line2"|"suggest"|"due"|"desktop"),
                         0x33 => matches!(field.as_str(), "title" | "text" | "icon_png"),
                         0x20 => matches!(field.as_str(), "origin" | "sensitive"),
                         _ => false,
@@ -173,8 +173,9 @@ fn every_known_field_rejects_wrong_types_null_and_duplicates() {
         (0x30, "level charging"),
         (0x31, "action"),
         (0x32, "ringing"),
-        (0x34,"id op project emoji thread thread_ref line1 line2 suggest due created expiry"),
+        (0x34,"id op project emoji thread thread_ref line1 line2 suggest due created expiry desktop"),
         (0x35,"id created state until day seq"),
+        (0x36,"id shown"),
         (
             0x33,
             "action key app_package app_label time title text icon_png",

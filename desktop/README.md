@@ -506,5 +506,26 @@ thread reference. Delivery retries across disconnect/restart until the phone
 reports a durable state. Expiry is 12 h. `--wait[=SECONDS]` (default/max 300)
 returns on snooze, Calendar, Done, withdrawal or expiry. Exit codes match
 sms-code: 0 outcome/queued, 1 failure, 2 usage, 4 timeout, 5 daemon unreachable.
-`--status` reads the retained phone outcome. No PC presence, reply delivery or
-Plasma agent notifications are included in this first part.
+`--status` reads the retained phone outcome. Opening a notice never sends a reply
+or resolves an alert.
+
+Linux desktop notices are opt-in. Put a private `desktop-alerts.toml` next to
+`config.toml` on each participating PC and restart its daemon. Set `environment`
+to that PC's T3 Code environment ID and `targets` to an array of the Pneu
+certificate fingerprints of the computers allowed to display its alerts,
+including itself. Use `pneud status --json` locally on each PC to check its
+fingerprint. The phone and each participating PC need `alert_pc_v1`.
+The phone relays pending alerts via their authenticated connections. Offline
+submissions stay queued until the phone connects. Changing the route requires
+a newer alert revision. A queued alert with a different route falls back to
+phone-only delivery.
+
+On Plasma Wayland, a PC qualifies after the first input since daemon startup
+and until five minutes of input inactivity or screen lock. The compositor's
+input-only idle signal ignores playback inhibitors and browser automation
+performed inside the browser. Input injected at the compositor level can also
+count. A successful silent notice holds off the phone while that PC is in use.
+Closing the notice keeps it dismissed during that period. A T3 reference of
+the form `THREAD_ID/MATTER` enables **Abrir en T3** through the registered
+`t3code` handler. That environment must be accessible from the viewing PC.
+Loss of display service or contact falls back to the phone.

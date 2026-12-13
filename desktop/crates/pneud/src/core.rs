@@ -50,6 +50,9 @@ mod peer_settings;
 mod phone_controls;
 #[path = "core_agent_alerts.rs"]
 mod agent_alerts;
+#[cfg(target_os = "linux")]
+#[path = "desktop_alerts.rs"]
+mod desktop_alerts;
 #[path = "replacement.rs"]
 mod replacement;
 #[path = "setup.rs"]
@@ -1162,6 +1165,8 @@ struct PhoneWrites {
 /// Clone the Arc<Core> into a tray/window. Commands below are async; subscribe()
 /// returns a bounded broadcast stream (lagging UI consumers must resnapshot).
 pub struct Core {
+    #[cfg(target_os = "linux")]
+    desktop_alerts: Option<desktop_alerts::Desktop>,
     phone_controls: Mutex<phone_controls::Controls>,
     #[cfg(target_os = "macos")]
     pub(crate) ui_ready: Mutex<Arc<std::sync::atomic::AtomicBool>>,
@@ -1344,6 +1349,8 @@ impl Core {
         );
         clipboard_state.seed_tickets(rand::random());
         let core = Arc::new(Self {
+            #[cfg(target_os = "linux")]
+            desktop_alerts: desktop_alerts::Desktop::load(&paths),
             phone_controls: Mutex::default(),
             setup_invitation_scope: AtomicBool::new(true),
             #[cfg(test)]
@@ -4339,7 +4346,12 @@ impl Core {
         let mut recovered_pairing = !allow_recovery;
         let mut alert_poll=tokio::time::interval(Duration::from_secs(2));
         alert_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut alert_pending=std::collections::VecDeque::new();
+        let mut alert_pending=std::collections::VecDeque::<AgentAlert>::new();
+        let routed = phone_controls::eligible(hello, CAP_ALERT)
+            && phone_controls::eligible(hello, CAP_DESKTOP_ALERT)
+            && self.desktop_route().is_some();
+        #[cfg(target_os = "linux")]
+        let mut offers = desktop_alerts::Offers::default();
         let mut settings_pending: Option<PendingOutgoing> = None;
         let mut settings_snapshot: Option<PeerSettings> = None;
         let mut settings_confirmed: Option<Vec<PeerSetting>> = None;
@@ -4590,6 +4602,11 @@ impl Core {
                                 let _=reply.send(Some(ready.offset));
                             },
                             Message::BatteryState(sample) if phone_controls::eligible(hello, CAP_BATTERY) => { self.receive_phone_battery(&store, hello, sample); },
+                            #[cfg(target_os = "linux")]
+                            Message::Alert(offer) if routed => {
+                                let desktop = self.desktop_alerts.as_ref().expect("negotiated desktop");
+                                offers.receive(offer, desktop, &write_tx)?;
+                            }
                             Message::AlertState(state) if phone_controls::eligible(hello,CAP_ALERT) => {self.receive_agent_alert_state(hello.device_id.clone(),state).await?;},
                             Message::RingState(state) if phone_controls::eligible(hello, CAP_RING) => { self.receive_phone_ring(&store, hello, state); },
                             Message::Error(error)=>{
@@ -4758,7 +4775,9 @@ impl Core {
                     // Incoming receipts precede alert polling/sends in this biased select.
                     // Reserve one slot without blocking the reader while a backlog drains.
                     permit=write_tx.reserve(),if !alert_pending.is_empty()=>{
-                        permit?.send(Message::Alert(alert_pending.pop_front().expect("pending alert")));
+                        let alert = alert_pending.pop_front().expect("pending alert");
+                        let route = self.desktop_route().filter(|_| routed);
+                        permit?.send(Message::Alert(agent_alerts::for_phone(alert, route)));
                     },
                     _=alert_poll.tick(),if phone_controls::eligible(hello,CAP_ALERT) && alert_pending.is_empty()=>{
                         alert_pending=self.outgoing_agent_alerts(hello.device_id.clone()).await?.into();
@@ -4766,6 +4785,8 @@ impl Core {
                 }
             }Ok(())
         }.await;
+        #[cfg(target_os = "linux")]
+        drop(offers);
         self.end_phone_control(&hello.device_id, store.connection_id.expect("connection id"));
         if let Err(error) = &result
             && close.borrow().is_none()

@@ -350,9 +350,9 @@ are consolidated, retaining every distinct fixture configuration and phased test
 - Normative protocol wins over obsolete design `shared`/`text` kinds and save
   errors described as ACKs: non-text shares are `file`, text is CLIPBOARD, failed
   saves are NACKs. The phone advertises `files`, `clipboard_text`, `clipboard_image`,
-  `mesh`, `setup`, `file_resume_v1`, `alert_v1` and `sms_v2`, plus `ring_v1` while Allow ringing
+  `mesh`, `setup`, `file_resume_v1`, `alert_v1`, `alert_pc_v1` and `sms_v2`, plus `ring_v1` while Allow ringing
   is on. On mobile data with SMS on and the mobile data setting off it advertises only `mesh`,
-  `setup`, `sms_v2` and `alert_v1` (plus `ring_v1`), keeping SMS and ringing working there.
+  `setup`, `sms_v2`, `alert_v1` and `alert_pc_v1` (plus `ring_v1`), keeping SMS and ringing working there.
 - Incoming clipboard messages carry no sensitivity metadata. Android-marked
   sensitive outgoing clips are rejected with `Sensitive clipboard. Not sent.`.
 - Clipboard is connected-only, including shared text and images. Disconnect
@@ -510,7 +510,13 @@ are separate from those receive limits.
 
 ### Urgent agent alerts
 
-The phone advertises `alert_v1` on ordinary and SMS-only/mobile routes. Room
+The phone advertises `alert_v1` and `alert_pc_v1` on ordinary and SMS-only/mobile
+routes. A sender can name trusted desktop certificates to receive its alerts.
+When one of those computers displays a pending alert, ringing waits until all
+of them are away or lose contact. Sleep, calls and explicit snoozes still apply.
+See the [desktop instructions](../desktop/README.md#urgent-agent-alerts).
+
+Room
 migration 13→14 stores receipt/history, ring deadlines and Calendar event ids.
 Urgent alerts have dedicated channels and audio/volume/policy ownership; Ring's
 screen-off behavior does not discard them. Allow notification, full-screen,

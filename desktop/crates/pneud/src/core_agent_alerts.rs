@@ -1,8 +1,24 @@
 //! Durable urgent alerts; ALERT_STATE is the application receipt.
 use super::*;
 use rusqlite::{OptionalExtension, params};
+pub(super) fn for_phone(mut alert: AgentAlert, route: Option<&DesktopRoute>) -> AgentAlert {
+    if alert.op != "show" || alert.desktop.as_ref() != route {
+        alert.desktop = None;
+    }
+    alert
+}
+
 impl Core {
-    pub(crate) async fn agent_alert(&self, alert: AgentAlert) -> Result<serde_json::Value> {
+    pub(super) fn desktop_route(&self) -> Option<&DesktopRoute> {
+        #[cfg(target_os = "linux")]
+        return self.desktop_alerts.as_ref().map(|desktop| &desktop.route);
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
+    pub(crate) async fn agent_alert(&self, mut alert: AgentAlert) -> Result<serde_json::Value> {
+        // Routing is a local opt-in, never a caller-supplied recipient list.
+        alert.desktop = self.desktop_route().cloned();
         alert.validate()?;
         let id = alert.id.clone();
         self.store.call(move |db| {
@@ -177,6 +193,7 @@ mod tests {
     fn alert(thread: Option<&str>) -> AgentAlert {
         let now = crate::now_ms();
         AgentAlert {
+            desktop: None,
             id: Id::new(crate::random_hex(16)).unwrap(),
             op: "show".into(),
             project: "Demo".into(),
@@ -211,6 +228,28 @@ mod tests {
         let peer = Id::new(crate::random_hex(16))?;
         Ok((dir, core, peer))
     }
+    #[tokio::test]
+    async fn agent_alert_only_forwards_the_configured_unchanged_route() -> Result<()> {
+        let (_dir, core, peer) = fixture().await?;
+        let mut a = alert(None);
+        let route = DesktopRoute {
+            environment: "env-1".into(),
+            targets: vec![Hash::new("a".repeat(64))?],
+        };
+        a.desktop = Some(route.clone());
+        // IPC cannot add recipients to a computer with desktop routing disabled.
+        core.agent_alert(a.clone()).await?;
+        assert!(core.outgoing_agent_alerts(peer).await?[0].desktop.is_none());
+        let mut changed = route.clone();
+        changed.targets.clear();
+        assert_eq!(for_phone(a.clone(), Some(&route)), a);
+        assert!(for_phone(a.clone(), Some(&changed)).desktop.is_none());
+        assert!(for_phone(a.clone(), None).desktop.is_none());
+        a.op = "withdraw".into();
+        assert!(for_phone(a, Some(&route)).desktop.is_none());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn agent_alert_queue_ack_replace_withdraw_and_expiry() -> Result<()> {
         let (_dir, core, peer) = fixture().await?;

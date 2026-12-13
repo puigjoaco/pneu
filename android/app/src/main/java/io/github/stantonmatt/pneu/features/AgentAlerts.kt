@@ -21,6 +21,7 @@ import java.time.format.DateTimeFormatter
 class AgentAlerts(private val context:Context,private val app:AppGraph=context.graph) {
     val sleep=SleepGate(context)
     private val machine=AgentAlertMachine()
+    internal val desktops=DesktopAlerts()
     private val lock=Mutex()
     private val dao get()=app.database.agentAlerts()
     private val audio=AgentAlertAudio(context){preempted()}
@@ -120,12 +121,14 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
         val before=rows.associate {machine.key(it) to Gson().toJson(it)}
         if(!sleeping && rows.any {it.waitedSleep}){MorningAlertSummary.show(context,rows);for(row in rows)row.waitedSleep=false}
         val handoff=machine.handoffSilenced
-        val row=machine.reconcile(rows,now,sleeping,waitingCall,visible)
+        val desktop=desktops.update(rows,machine,now,SystemClock.elapsedRealtime())
+        val row=machine.reconcile(rows,now,sleeping,waitingCall,visible,desktop)
         // Both updates and deletions survive denied provider access and process restart.
         for(r in rows)retryAlertCalendar(r,{AgentAlertCalendar(context).save(it,sleep.settings.getLong("calendar",-1),keepDay=true)},{AgentAlertCalendar(context).remove(it)})
         for(r in rows)if(before[machine.key(r)]!=Gson().toJson(r))save(r)
         publishRows(rows)
         val deadlines=rows.filter {machine.live(it)}.flatMap {r->listOfNotNull(r.expiry.takeIf {it>now},r.nextAt.takeIf {it>now && r.state !in setOf("waiting_call","waiting_sleep","queued")})}.toMutableList()
+        if(!sleeping && !waitingCall)deadlines.addAll(desktop.values)
         if(waitingCall && !inCall)deadlines.add(now+3000)
         if(rows.any {machine.live(it)})AgentAlertWake.nextWindowBoundary(sleep)?.let(deadlines::add)
         wake.schedule(deadlines.minOrNull())

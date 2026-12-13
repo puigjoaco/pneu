@@ -203,6 +203,40 @@ class PhoneComputerEmissionTest {
             assertEquals(Type.RING_STATE,(Protocol.read(wire.bytes.toByteArray().inputStream()) as Frame.Control).type)
         }
     }
+    @Test fun desktopOfferNeedsNegotiationAndDisappearsBeforeAStalledWrite()=runBlocking(Dispatchers.IO) {
+        fixture {app,connection,binding,wire->
+            val desk=app.agentAlerts.desktops
+            val now=System.currentTimeMillis()
+            val row=AgentAlert().apply {
+                id=randomId();peerId="source";expiry=now+60_000
+                payload=json("id" to id,"op" to "show","project" to "Example","line1" to "Action",
+                    "created" to now,"expiry" to expiry,"desktop" to json(
+                        "environment" to "env-1","targets" to listOf(binding.pin))).toString()
+            }
+            val machine=io.github.stantonmatt.pneu.features.AgentAlertMachine()
+            desk.update(listOf(row),machine,now,0)
+            coroutineScope {
+                val first=CompletableDeferred<Frame.Control>()
+                val sender=launch {desk.publish(binding){first.complete(it)}}
+                val frame=withTimeout(2000){first.await()}
+                sender.cancelAndJoin()
+                assertFalse(connection.sendPhone(frame,binding))
+                connection.field("ownCapabilities",SmsReceiveCapabilities.forRoute(false,false).toSet())
+                connection.field("capabilities",setOf("mesh",CAP_ALERT,CAP_DESKTOP_ALERT))
+                assertTrue(connection.sendPhone(frame,binding))
+                assertEquals(frame,Protocol.read(wire.bytes.toByteArray().inputStream()))
+                wire.bytes.reset()
+                val queued=CompletableDeferred<Deferred<Boolean>>()
+                connection.withWriteLockForTest {
+                    val pending=async(start=CoroutineStart.UNDISPATCHED){connection.sendPhone(frame,binding)}
+                    desk.update(emptyList(),machine,now+1,1)
+                    queued.complete(pending)
+                }
+                assertFalse(queued.await().await())
+                assertEquals(0,wire.bytes.size())
+            }
+        }
+    }
     @Test fun cancelWaitsForResumeNegotiatedByBothSides()=runBlocking(Dispatchers.IO) {
         fixture {app,connection,binding,wire->
             app.queue.insertPendingCancel(PendingCancel().apply {

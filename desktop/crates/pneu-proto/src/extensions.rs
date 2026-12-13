@@ -2,6 +2,7 @@
 pub const CAP_FILE_RESUME: &str = "file_resume_v1";
 pub const CAP_FOLDER: &str = "folder_v1";
 pub const CAP_BATTERY: &str = "battery_v1";
+pub const CAP_DESKTOP_ALERT: &str = "alert_pc_v1";
 pub const CAP_ALERT: &str = "alert_v1";
 pub const CAP_RING: &str = "ring_v1";
 pub const CAP_NOTIFICATIONS: &str = "notifications_v1";
@@ -361,10 +362,33 @@ impl FolderManifest {
     }
 }
 
+// The sending computer explicitly names the certificates allowed to display this alert.
+object_struct! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct DesktopRoute {
+        pub environment: String,
+        pub targets: Vec<Hash>,
+    }
+}
+impl DesktopRoute {
+    pub fn validate(&self) -> Result<()> {
+        let env = &self.environment;
+        require((1..=128).contains(&env.len())
+            && env.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'-'|b'_'))
+            && self.targets.len() <= 16, "invalid alert desktop route")
+    }
+}
+object_struct! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct AlertVisible { pub id: Id, pub shown: bool }
+}
+
 // Urgent, durable phone-owned alert. Times are UTC milliseconds.
 object_struct! {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
     pub struct AgentAlert {
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub desktop: Option<DesktopRoute>,
         pub id: Id,
         pub op: String,
         pub project: String,
@@ -412,6 +436,7 @@ pub fn valid_alert_day(s: &str) -> bool {
 impl AgentAlert {
     pub fn validate(&self) -> Result<()> {
         require(matches!(self.op.as_str(), "show"|"withdraw"), "alert op")?;
+        if let Some(route)=&self.desktop { route.validate()?; }
         alert_text(&self.project,128)?;alert_text(&self.line1,120)?;
         for (v,max) in [(&self.emoji,16),(&self.thread,128),(&self.thread_ref,2048),(&self.line2,120),(&self.suggest,500)] {if let Some(v)=v {alert_text(v,max)?;}}
         require(self.due.as_ref().is_none_or(|d|valid_alert_day(d)),"alert due")?;
