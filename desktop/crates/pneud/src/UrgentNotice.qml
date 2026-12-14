@@ -1,4 +1,6 @@
 import QtQuick
+import org.kde.kirigami as Kirigami
+import org.kde.plasma.components as PlasmaComponents
 import org.kde.layershell as LayerShell
 
 Window {
@@ -15,8 +17,11 @@ Window {
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
     title: "Pneu"
-    width: Math.min(430, Screen.width - 32)
-    height: message.y + message.height + 14 + (linked ? 48 : 0)
+    // Use Plasma's notification measurements in logical units.
+    readonly property int gap: Kirigami.Units.smallSpacing
+    readonly property int popupMargin: 2 * Kirigami.Units.gridUnit
+    width: Math.min(18 * Kirigami.Units.gridUnit + 2 * gap, Screen.width - 2 * popupMargin)
+    height: message.y + message.height + gap + (linked ? openButton.height + gap : 0)
     LayerShell.Window.margins: inset
     LayerShell.Window.scope: "notification"
     LayerShell.Window.layer: LayerShell.Window.LayerOverlay
@@ -26,20 +31,16 @@ Window {
     LayerShell.Window.keyboardInteractivity: LayerShell.Window.KeyboardInteractivityNone
     LayerShell.Window.wantsToBeOnActiveScreen: true
 
-    component Label: Text {
+    component Label: PlasmaComponents.Label {
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: "white"
-        font.family: "Noto Sans"
-        font.pixelSize: 18
-        font.weight: Font.DemiBold
     }
 
     Rectangle {
         anchors.fill: parent
-        radius: 11
+        radius: 3
         color: "#e0b50c20"
-        border.color: "#90ffb2ad"
 
         MouseArea {
             anchors.fill: parent
@@ -48,120 +49,72 @@ Window {
             onClicked: notice.done(true)
         }
         Label {
-            x: 16
-            height: 36
+            x: notice.gap
+            height: closeButton.height
             verticalAlignment: Text.AlignVCenter
             text: "Pneu"
-            font.pixelSize: 14
+        }
+        PlasmaComponents.ToolButton {
+            id: closeButton
+            anchors.right: parent.right
+            icon.name: "window-close"
+            icon.color: "white"
+            display: PlasmaComponents.ToolButton.IconOnly
+            text: "Cerrar"
+            onClicked: notice.done(false)
         }
         Rectangle {
-            anchors.right: parent.right
-            anchors.rightMargin: 4
-            width: 36
-            height: 36
-            radius: 8
-            color: closeMouse.containsMouse ? "#35ffffff" : "transparent"
-            Accessible.role: Accessible.Button
-            Accessible.name: "Cerrar"
-            Accessible.onPressAction: notice.done(false)
-            Label {
-                anchors.centerIn: parent
-                text: "×"
-                font.pixelSize: 24
-            }
-            MouseArea {
-                id: closeMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: notice.done(false)
-            }
+            y: closeButton.height - 1
+            width: parent.width
+            height: 1
+            color: "#40ffffff"
         }
-        Rectangle { y: 36; width: parent.width; height: 1; color: "#40ffffff" }
+        Rectangle {
+            y: closeButton.height
+            width: notice.gap
+            height: message.height + 2 * notice.gap
+            color: Kirigami.Theme.neutralTextColor
+        }
         Image {
+            id: triangle
             anchors.right: parent.right
-            anchors.rightMargin: 15
-            y: 46
+            anchors.rightMargin: notice.gap
+            y: message.y
             source: notice.warning
-            sourceSize: Qt.size(56, 56)
+            width: Kirigami.Units.iconSizes.large
+            height: width
+            sourceSize: Qt.size(width, height)
         }
         Item {
             id: message
-            x: 16
-            y: 45
+            x: 2 * notice.gap
+            y: closeButton.height + notice.gap
             // The content item has no width until mapped. Measure wrapping before that.
-            width: notice.width - 32
-            height: detail.visible ? detail.y + detail.height : factText.y + factText.height
+            width: notice.width - x - triangle.width - 2 * notice.gap
+            height: Math.max(triangle.height, summary.height + body.height)
 
-            // Keep cool-toned project icons legible on the red background.
-            Rectangle {
-                width: 32
-                height: 32
-                radius: 8
-                color: "#fff5f2"
-                Label {
-                    anchors.fill: parent
-                    text: notice.emoji
-                    Accessible.ignored: true
-                    color: "#33121a"
-                    font.pixelSize: 23
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    wrapMode: Text.NoWrap
-                    elide: Text.ElideRight
-                }
-            }
             Label {
-                id: titleText
-                x: 39
-                width: parent.width - x - 66
-                text: notice.heading
-                Accessible.name: notice.emoji + " " + text
-                font.pixelSize: 22
-                font.weight: Font.ExtraBold
-            }
-            Label {
-                id: factText
-                y: Math.max(32, titleText.height) + 5
-                width: parent.width - (y < 58 ? 66 : 0)
-                text: notice.fact
-            }
-            Label {
-                id: detail
-                y: factText.y + factText.height + 5
-                visible: text.length > 0
+                id: summary
                 width: parent.width
-                text: notice.action
-                font.weight: Font.Bold
+                text: notice.emoji + " " + notice.heading
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize + 1
+                font.weight: Font.DemiBold
+            }
+            Label {
+                id: body
+                y: summary.height
+                width: parent.width
+                text: notice.action ? notice.fact + "\n" + notice.action : notice.fact
             }
         }
-        Rectangle {
+        PlasmaComponents.Button {
+            id: openButton
             visible: notice.linked
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.margins: 14
-            width: openLabel.implicitWidth + 30
-            height: 36
-            radius: 7
-            color: openMouse.containsMouse ? "#ffebad" : "#fff5f2"
-            Accessible.role: Accessible.Button
-            Accessible.name: openLabel.text
-            Accessible.onPressAction: notice.done(true)
-            Label {
-                id: openLabel
-                anchors.centerIn: parent
-                text: "Abrir en T3"
-                color: "#821321"
-                font.pixelSize: 16
-                font.weight: Font.Bold
-            }
-            MouseArea {
-                id: openMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: notice.done(true)
-            }
+            anchors.margins: notice.gap
+            text: "Abrir en T3"
+            onClicked: notice.done(true)
         }
     }
 }

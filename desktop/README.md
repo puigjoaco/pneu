@@ -529,15 +529,17 @@ On Plasma Wayland, a PC qualifies after the first input since daemon startup
 and until five minutes of input inactivity or screen lock. The compositor's
 input-only idle signal ignores playback inhibitors and browser automation
 performed inside the browser. Input injected at the compositor level can also
-count. Urgent notices use a translucent red panel, yellow warning triangle
-and larger, wrapping white text. The panel appears without taking keyboard
-focus, even over a fullscreen app. The panel is separate from Plasma's
+count. Urgent notices use Plasma's controls, font and notification layout
+with a translucent red background and a yellow warning triangle. The text
+wraps to fit. The panel appears without taking keyboard focus, even over
+a fullscreen app. The panel is separate from Plasma's
 notification history and can appear during Do Not Disturb or screen sharing.
 Up to three can stack on screen. The daemon starts a temporary Qt
 Quick view only while showing a notice. On Plasma 6 this uses the system
-Python 3 with PyQt6 Quick, Qt Quick QML, LayerShellQt (including its QML
-module), Qt SVG and an emoji font. If the view cannot paint, exits unexpectedly
-or runs out of space, Pneu uses the native notification with the warning icon.
+Python 3 with PyQt6 Quick, Qt Quick QML, Kirigami, Plasma Components,
+LayerShellQt (including its QML module), Qt SVG and an emoji font. If the
+view cannot paint, exits unexpectedly or runs out of space, Pneu uses the
+native notification with the warning icon.
 Other Pneu notifications keep their usual style.
 
 The first PC to report the notice plays a soft two-note chime

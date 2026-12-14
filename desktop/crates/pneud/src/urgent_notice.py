@@ -29,16 +29,17 @@ sys.stdout.buffer.flush()
 offset = sys.stdin.buffer.read(2)
 if len(offset) != 2:
     sys.exit(1)
-bottom = int.from_bytes(offset, "big")
+margin = window.property("popupMargin")
+bottom = margin + int.from_bytes(offset, "big")
 
 
 def fits():
-    return window.height() == height and bottom + height <= window.screen().availableGeometry().height() - 16
+    return window.height() == height and bottom + height <= window.screen().availableGeometry().height() - margin
 
 
 if not fits():
     sys.exit(1)
-window.setProperty("inset", QMargins(0, 0, 16, bottom))
+window.setProperty("inset", QMargins(0, 0, margin, bottom))
 
 
 def painted():

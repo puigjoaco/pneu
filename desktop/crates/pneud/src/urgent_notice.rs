@@ -4,8 +4,8 @@ use super::*;
 use std::{os::unix::fs::FileTypeExt, process::Stdio};
 use tokio::io::AsyncReadExt;
 
-// Highest occupied edge per window, in logical pixels. Reserve before spawning
-// so a backlog cannot start a helper per offer. Dropping also covers timeouts.
+// Heights include the inter-window gap. The view adds the screen margin.
+// Reserve before spawning so a backlog cannot start a helper per offer.
 static EDGES: Mutex<[Option<u16>; 3]> = Mutex::new([None; 3]);
 
 struct Slot(usize);
@@ -20,10 +20,9 @@ impl Slot {
 
     fn place(&self, height: u16) -> Option<u16> {
         let mut edges = EDGES.lock().ok()?;
-        let top = edges.iter().flatten().copied().max().unwrap_or(0);
-        let bottom = top.checked_add(16)?;
-        edges[self.0] = Some(bottom.checked_add(height)?);
-        Some(bottom)
+        let offset = edges.iter().flatten().copied().max().unwrap_or(0);
+        edges[self.0] = Some(offset.checked_add(height)?.checked_add(16)?);
+        Some(offset)
     }
 }
 
@@ -87,8 +86,8 @@ impl Popup {
         let mut data = serde_json::to_vec(&properties(alert, linked))?;
         data.push(b'\n');
         input.write_all(&data).await?;
-        let bottom = slot.place(output.read_u16().await?).context("too tall")?;
-        input.write_u16(bottom).await?;
+        let offset = slot.place(output.read_u16().await?).context("too tall")?;
+        input.write_u16(offset).await?;
         ensure!(output.read_u8().await? == b'R', "popup not painted");
         Ok(Self { child, _slot: slot })
     }
@@ -106,14 +105,14 @@ mod tests {
     fn reserve_space_for_wrapped_text_and_release_it_on_drop() {
         let short = Slot::reserve().unwrap();
         let long = Slot::reserve().unwrap();
-        assert_eq!(short.place(199), Some(16));
-        assert_eq!(long.place(307), Some(231));
+        assert_eq!(short.place(129), Some(0));
+        assert_eq!(long.place(186), Some(145));
         drop(short);
         let third = Slot::reserve().unwrap();
-        assert_eq!(third.place(160), Some(554));
+        assert_eq!(third.place(160), Some(347));
         let pending = Slot::reserve().unwrap();
         assert!(Slot::reserve().is_none());
         drop((long, third, pending));
-        assert_eq!(Slot::reserve().unwrap().place(199), Some(16));
+        assert_eq!(Slot::reserve().unwrap().place(129), Some(0));
     }
 }
