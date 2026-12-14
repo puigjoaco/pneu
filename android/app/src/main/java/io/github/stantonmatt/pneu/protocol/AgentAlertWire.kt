@@ -21,6 +21,7 @@ object AgentAlertWire {
                 require(ExtensionWire.string(desktop["environment"],128).matches(Regex("[A-Za-z0-9_-]+")))
                 val targets=desktop.getAsJsonArray("targets")
                 require(targets.size()<=16 && targets.all { ExtensionWire.string(it,64).matches(Regex("[0-9a-f]{64}")) })
+                if(desktop.has("chime"))require(targets.size()==0 && desktop["chime"].asJsonPrimitive.isBoolean)
             }
             val created=ExtensionWire.number(o["created"],MAX_TIMESTAMP);val expiry=ExtensionWire.number(o["expiry"],MAX_TIMESTAMP)
             require(expiry>created && expiry-created<=43_200_000)

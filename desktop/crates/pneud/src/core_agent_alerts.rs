@@ -270,6 +270,7 @@ mod tests {
         let route = DesktopRoute {
             environment: "env-1".into(),
             targets: vec![Hash::new("a".repeat(64))?],
+            chime: None,
         };
         a.desktop = Some(route.clone());
         // IPC cannot add recipients to a computer with desktop routing disabled.

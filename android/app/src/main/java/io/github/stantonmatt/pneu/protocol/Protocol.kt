@@ -135,7 +135,7 @@ object Protocol {
                 }
                 val nested=when(name.takeIf {fields!=null && name in fields}) {
                     "folder" -> setOf("manifest_len")
-                    "desktop" -> setOf("environment","targets")
+                    "desktop" -> setOf("environment","targets","chime")
                     "setup" -> SetupWire.helloFields
                     "reach" -> SetupWire.reachFields
                     "readmits" -> SetupWire.readmitsFields

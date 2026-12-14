@@ -6,6 +6,7 @@ pneu_install_user() {
     local config=${XDG_CONFIG_HOME:-$HOME/.config}
     install -Dm755 "$binary" "$HOME/.local/bin/pneud"
     install -Dm644 "$root/assets/pneu.svg" "$data/icons/hicolor/scalable/apps/pneu.svg"
+    install -Dm644 "$root/assets/pneu-urgent.svg" "$data/icons/hicolor/scalable/apps/pneu-urgent.svg"
     install -Dm644 "$root/packaging/pneu.desktop" "$data/applications/pneu.desktop"
     install -Dm755 "$root/packaging/pneu-send.desktop" "$data/kio/servicemenus/pneu-send.desktop"
     # Tray SVGs are embedded and materialized by pneud in its data directory.
@@ -33,6 +34,7 @@ pneu_uninstall_user() {
         rm -- "$unit"
     fi
     rm -f -- "$HOME/.local/bin/pneud" "$data/icons/hicolor/scalable/apps/pneu.svg" \
+        "$data/icons/hicolor/scalable/apps/pneu-urgent.svg" \
         "$data/applications/pneu.desktop" "$data/kio/servicemenus/pneu-send.desktop"
     systemctl --user daemon-reload
     echo 'Removed the per-user installation. Pairings, settings and received files are preserved.'

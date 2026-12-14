@@ -101,7 +101,7 @@ impl Presence {
 }
 
 #[derive(Default)]
-pub(super) struct Offers(HashMap<Id, watch::Sender<()>>);
+pub(super) struct Offers(HashMap<Id, watch::Sender<bool>>);
 impl Offers {
     pub fn receive(
         &mut self,
@@ -118,9 +118,14 @@ impl Offers {
             alert.desktop.as_ref().is_some_and(|r| r.targets.is_empty()),
             "invalid desktop offer"
         );
-        if !self.0.contains_key(&alert.id) && self.0.len() < 32 {
+        if let Some(chime) = self.0.get(&alert.id) {
+            // Only a subsequent phone grant can sound an existing notice, once.
+            if alert.desktop.as_ref().and_then(|d| d.chime) == Some(true) && !*chime.borrow() {
+                chime.send_replace(true);
+            }
+        } else if self.0.len() < 32 {
             // Dropping the sender on withdrawal or disconnect retires the notice.
-            let (tx, rx) = watch::channel(());
+            let (tx, rx) = watch::channel(false);
             self.0.insert(alert.id.clone(), tx);
             let present = desktop.present.clone();
             let writer = writer.clone();
@@ -196,16 +201,45 @@ async fn post(proxy: &zbus::Proxy<'_>, alert: &AgentAlert, linked: bool) -> Resu
     let id: u32 = proxy
         .call(
             "Notify",
-            &("Pneu", 0u32, "pneu", summary, body, actions, hints, 0i32),
+            &(
+                "Pneu",
+                0u32,
+                "pneu-urgent",
+                summary,
+                body,
+                actions,
+                hints,
+                0i32,
+            ),
         )
         .await?;
     ensure!(id != 0, "no notice handle");
     Ok(id)
 }
 
+// Never block presence renewals or change the system volume for a desktop cue.
+async fn play_chime() -> Result<()> {
+    let mut player = tokio::process::Command::new("paplay")
+        .args([
+            "--client-name=Pneu",
+            "--stream-name=Pneu alert",
+            "--property=media.role=event",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = player.stdin.take().context("missing audio pipe")?;
+    input
+        .write_all(include_bytes!("../../../assets/agent_alert.wav"))
+        .await?;
+    drop(input);
+    ensure!(player.wait().await?.success(), "paplay failed");
+    Ok(())
+}
+
 async fn display(
     alert: &AgentAlert,
-    mut retired: watch::Receiver<()>,
+    mut chime: watch::Receiver<bool>,
     mut present: watch::Receiver<bool>,
     writer: &mpsc::Sender<Message>,
 ) -> Result<()> {
@@ -236,7 +270,7 @@ async fn display(
     let mut sent = false;
     let mut renew_at = Instant::now();
     loop {
-        if retired.has_changed().is_err()
+        if chime.has_changed().is_err()
             || alert.expiry <= crate::now_ms()
             || present.has_changed().is_err()
         {
@@ -264,11 +298,11 @@ async fn display(
                 let _ = proxy.call::<_, _, ()>("CloseNotification", &(id,)).await;
             }
         } else if handle.is_none() && !dismissed {
-            if retired.has_changed().is_err() {
+            if chime.has_changed().is_err() {
                 break;
             }
             handle = Some(post(&proxy, alert, link.is_some()).await?);
-            if retired.has_changed().is_err() || !*present.borrow() {
+            if chime.has_changed().is_err() || !*present.borrow() {
                 continue;
             }
         }
@@ -284,7 +318,16 @@ async fn display(
         tokio::select! {
             _=check.tick()=>{},
             _=present.changed()=>{},
-            _=retired.changed()=>break,
+            grant=chime.changed()=>{
+                if grant.is_err() {break;}
+                if handle.is_some() && *present.borrow() && alert.expiry > crate::now_ms() {
+                    tokio::spawn(async {
+                        if !matches!(timeout(Duration::from_secs(4),play_chime()).await,Ok(Ok(()))) {
+                            eprintln!("pneud: desktop alert sound unavailable");
+                        }
+                    });
+                }
+            },
             signal=signals.next()=>{
                 let Some(signal)=signal else{break;};
                 let Some(id)=handle else{continue;};
@@ -354,6 +397,34 @@ mod tests {
         assert_eq!(alert_header(&alert), "🔔 Trámites");
         alert.emoji = Some("⚖️".into());
         assert_eq!(alert_header(&alert), "⚖️ Trámites");
+    }
+
+    #[test]
+    fn a_chime_is_a_single_update_to_an_existing_offer() -> Result<()> {
+        let mut alert = sample();
+        let (_, present) = watch::channel(true);
+        let desktop = Desktop {
+            route: alert.desktop.clone().unwrap(),
+            present,
+        };
+        let (writer, _) = mpsc::channel(1);
+        let (signal, mut receiver) = watch::channel(false);
+        let mut offers = Offers::default();
+        offers.0.insert(alert.id.clone(), signal);
+        offers.receive(alert.clone(), &desktop, &writer)?;
+        assert!(!receiver.has_changed()?);
+        alert.desktop.as_mut().unwrap().chime = Some(true);
+        let message = Message::Alert(alert.clone());
+        let bytes = encode_frame(&message)?;
+        assert_eq!(decode_frame(&bytes).unwrap(), message);
+        offers.receive(alert.clone(), &desktop, &writer)?;
+        assert!(*receiver.borrow_and_update());
+        offers.receive(alert.clone(), &desktop, &writer)?;
+        assert!(!receiver.has_changed()?);
+        alert.op = "withdraw".into();
+        offers.receive(alert, &desktop, &writer)?;
+        assert!(receiver.has_changed().is_err());
+        Ok(())
     }
 
     #[test]

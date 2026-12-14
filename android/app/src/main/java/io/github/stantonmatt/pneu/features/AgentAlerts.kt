@@ -121,7 +121,7 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
         val before=rows.associate {machine.key(it) to Gson().toJson(it)}
         if(!sleeping && rows.any {it.waitedSleep}){MorningAlertSummary.show(context,rows);for(row in rows)row.waitedSleep=false}
         val handoff=machine.handoffSilenced
-        val desktop=desktops.update(rows,machine,now,SystemClock.elapsedRealtime())
+        val desktop=desktops.update(rows,machine,now,SystemClock.elapsedRealtime(),quiet=sleeping || waitingCall)
         val row=machine.reconcile(rows,now,sleeping,waitingCall,visible,desktop)
         // Both updates and deletions survive denied provider access and process restart.
         for(r in rows)retryAlertCalendar(r,{AgentAlertCalendar(context).save(it,sleep.settings.getLong("calendar",-1),keepDay=true)},{AgentAlertCalendar(context).remove(it)})
@@ -252,6 +252,7 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
         val dismissed=PendingIntent.getBroadcast(context,92,Intent(context,AgentAlertSilenceReceiver::class.java),PendingIntent.FLAG_IMMUTABLE)
         val detail=if(shown.state=="waiting_call")context.getString(R.string.agent_alert_after_call) else if(!ring)context.getString(R.string.agent_alert_rings_again_at,alertTime(shown.nextAt)) else ""
         nm.notify(RING_ID,NotificationCompat.Builder(context,if(ring)"agent_alert_ring" else "agent_alert_waiting").setSmallIcon(R.drawable.ic_agent_alert)
+            .setColor(0xFFD52336.toInt())
             .setContentTitle(alertHeader(shown)).setContentText(alertLines(shown)).setStyle(NotificationCompat.BigTextStyle().bigText(listOf(alertLines(shown),detail).filter {it.isNotEmpty()}.joinToString("\n")))
             .setContentIntent(pending).setDeleteIntent(dismissed).setCategory(NotificationCompat.CATEGORY_ALARM).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setOngoing(!ring).setSilent(!ring).setShowWhen(false)
             .apply {if(ring && nm.canUseFullScreenIntent())setFullScreenIntent(fullPending,true)}.build())

@@ -1813,6 +1813,13 @@ Any live claim holds phone sound without a click deadline. The phone applies
 sleep, call, expiry and snooze policy independently and reports desktop waiting
 as `queued`. Only ALERT_STATE acknowledges durable delivery.
 
+The phone may add `desktop.chime` (optional boolean, empty targets only) to
+a repeat offer for the first session reporting `shown=true`. Only `true` on
+an existing, visible offer authorizes a single soft chime. Other PCs, renewals
+and redisplays stay silent. A first display during sleep or a call consumes
+the opportunity silently. This hint is independent of the phone's alarm and
+does not change delivery or acknowledgement. Older peers ignore it.
+
 ALERT (`34`) is an object with required `id` (32 lowercase hex), `op` (`show` or
 `withdraw`), `project` (1–128 Unicode scalar values), `line1` (1–120), `created`
 and `expiry` (UTC milliseconds, unsigned exact JSON integers ≤ 9007199254740991).

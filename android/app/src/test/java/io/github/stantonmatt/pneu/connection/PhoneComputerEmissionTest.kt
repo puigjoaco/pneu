@@ -214,7 +214,7 @@ class PhoneComputerEmissionTest {
                         "environment" to "env-1","targets" to listOf(binding.pin))).toString()
             }
             val machine=io.github.stantonmatt.pneu.features.AgentAlertMachine()
-            desk.update(listOf(row),machine,now,0)
+            desk.update(listOf(row),machine,now,0,quiet=false)
             coroutineScope {
                 val first=CompletableDeferred<Frame.Control>()
                 val sender=launch {desk.publish(binding){first.complete(it)}}
@@ -229,7 +229,7 @@ class PhoneComputerEmissionTest {
                 val queued=CompletableDeferred<Deferred<Boolean>>()
                 connection.withWriteLockForTest {
                     val pending=async(start=CoroutineStart.UNDISPATCHED){connection.sendPhone(frame,binding)}
-                    desk.update(emptyList(),machine,now+1,1)
+                    desk.update(emptyList(),machine,now+1,1,quiet=false)
                     queued.complete(pending)
                 }
                 assertFalse(queued.await().await())

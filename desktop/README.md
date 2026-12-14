@@ -529,7 +529,12 @@ On Plasma Wayland, a PC qualifies after the first input since daemon startup
 and until five minutes of input inactivity or screen lock. The compositor's
 input-only idle signal ignores playback inhibitors and browser automation
 performed inside the browser. Input injected at the compositor level can also
-count. A successful silent notice holds off the phone while that PC is in use.
+count. A red warning icon distinguishes an urgent notice from regular Pneu
+notifications. The first PC to report the notice plays a soft two-note chime
+once, using `paplay` (package `pulseaudio-utils`) at the current output volume.
+Calls and the phone's sleep gate suppress this sound. The notice still works
+without an audio player. As long as any PC displaying it remains active, the
+phone stays quiet.
 Closing the notice keeps it dismissed during that period. A T3 reference of
 the form `THREAD_ID/MATTER` enables **Abrir en T3** through the registered
 `t3code` handler. That environment must be accessible from the viewing PC.

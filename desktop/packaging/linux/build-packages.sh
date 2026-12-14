@@ -24,6 +24,7 @@ install -Dm755 "$binary" "$pkg/usr/bin/pneud"
 strip --strip-unneeded "$pkg/usr/bin/pneud"
 install -Dm644 "$root/packaging/pneu.desktop" "$pkg/usr/share/applications/pneu.desktop"
 install -Dm644 "$root/assets/pneu.svg" "$pkg/usr/share/icons/hicolor/scalable/apps/pneu.svg"
+install -Dm644 "$root/assets/pneu-urgent.svg" "$pkg/usr/share/icons/hicolor/scalable/apps/pneu-urgent.svg"
 install -Dm644 "$root/packaging/pneu-send.desktop" "$pkg/usr/share/kio/servicemenus/pneu-send.desktop"
 mkdir -p "$pkg/usr/lib/systemd/user" "$pkg/DEBIAN" "$stage/debian"
 sed 's|^ExecStart=%h/.local/bin/pneud run$|ExecStart=/usr/bin/pneud run|' \
@@ -58,7 +59,7 @@ Priority: optional
 Homepage: https://stantonmatt.github.io/pneu/
 Installed-Size: 0
 Depends: $shlibs, init-system-helpers (>= 1.52), qt6-qpa-plugins, qt6-wayland
-Recommends: systemd, dbus-user-session, xdg-desktop-portal
+Recommends: systemd, dbus-user-session, xdg-desktop-portal, pulseaudio-utils
 Description: Direct file and clipboard sharing between your devices
  Pneu pairs Android phones and computers for encrypted file transfers and
  clipboard sharing. The Linux desktop integration supports Plasma 6 on Wayland.
@@ -84,6 +85,7 @@ install -Dm755 "$pkg/usr/bin/pneud" "$bundle/pneud"
 install -Dm755 "$root/packaging/linux/install-binary.sh" "$bundle/install.sh"
 install -m644 "$root/packaging/linux/install-user.sh" "$bundle/install-user.sh"
 install -Dm644 "$root/assets/pneu.svg" "$bundle/assets/pneu.svg"
+install -Dm644 "$root/assets/pneu-urgent.svg" "$bundle/assets/pneu-urgent.svg"
 for file in pneu.desktop pneu-send.desktop pneud.service; do
     install -Dm644 "$root/packaging/$file" "$bundle/packaging/$file"
 done

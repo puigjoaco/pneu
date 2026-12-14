@@ -368,6 +368,9 @@ object_struct! {
     pub struct DesktopRoute {
         pub environment: String,
         pub targets: Vec<Hash>,
+        // Only the phone can grant a chime, on a reverse offer with no recipients.
+        #[serde(default, deserialize_with = "non_null", skip_serializing_if = "Option::is_none")]
+        pub chime: Option<bool>,
     }
 }
 impl DesktopRoute {
@@ -375,7 +378,8 @@ impl DesktopRoute {
         let env = &self.environment;
         require((1..=128).contains(&env.len())
             && env.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'-'|b'_'))
-            && self.targets.len() <= 16, "invalid alert desktop route")
+            && self.targets.len() <= 16
+            && (self.chime.is_none() || self.targets.is_empty()), "invalid alert desktop route")
     }
 }
 object_struct! {

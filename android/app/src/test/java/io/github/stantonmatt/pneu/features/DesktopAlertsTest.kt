@@ -22,7 +22,52 @@ class DesktopAlertsTest {
     }
     private fun tick(time:Long,sleep:Boolean=false,call:Boolean=false):AgentAlert? {
         val rows=listOf(row)
-        return machine.reconcile(rows,time,sleep,call,desktop=phone.update(rows,machine,time,time))
+        return machine.reconcile(rows,time,sleep,call,desktop=phone.update(rows,machine,time,time,quiet=sleep || call))
+    }
+
+    @Test fun firstDisplayGetsOneChimeEvenWhenTwoComputersAreActive()=runTest {
+        val frames=Channel<Frame.Control>(Channel.UNLIMITED)
+        backgroundScope.launch {phone.publish(b){frames.send(it)}}
+        tick(1000)
+        val offer=frames.receive()
+        val id=offer.body["id"].asString
+        fun chime(pc:DeliveryBinding)=phone.current(pc,id)!!.body.getAsJsonObject("desktop").has("chime")
+        assertFalse(chime(b))
+        phone.report(b,id,true,1100)
+        phone.report(a,id,true,1150)
+        assertNull(tick(1200))
+        val grant=frames.receive()
+        val bytes=java.io.ByteArrayOutputStream()
+        Protocol.write(bytes,grant)
+        val decoded=Protocol.read(bytes.toByteArray().inputStream()) as Frame.Control
+        assertTrue(decoded.body.getAsJsonObject("desktop")["chime"].asBoolean)
+        assertFalse(offer.body.getAsJsonObject("desktop").has("chime"))
+        assertFalse(chime(a))
+        phone.report(b,id,true,6100)
+        assertFalse(chime(b))
+        phone.disconnect(b)
+        tick(6200)
+        assertFalse(chime(a))
+        phone.report(b,id,true,6300)
+        tick(6400)
+        assertFalse(chime(b))
+    }
+
+    @Test fun mutedDesktopNoticesDoNotChimeLater()=runTest {
+        val frames=Channel<Frame.Control>(Channel.CONFLATED)
+        backgroundScope.launch {phone.publish(a){frames.send(it)}}
+        for(sleep in listOf(true,false)) {
+            row.payload=row.payload.replace("Action","Action!")
+            tick(1000,sleep,!sleep)
+            var frame=frames.receive()
+            if(frame.body["op"].asString=="withdraw")frame=frames.receive()
+            val id=frame.body["id"].asString
+            phone.report(a,id,true,1100)
+            tick(1200,sleep,!sleep)
+            assertFalse(phone.current(a,id)!!.body.getAsJsonObject("desktop").has("chime"))
+            tick(1300)
+            assertFalse(phone.current(a,id)!!.body.getAsJsonObject("desktop").has("chime"))
+        }
     }
 
     @Test fun onlyLiveAuthorizedSessionsHoldSoundAndOnlyForTheCurrentOffer()=runTest {
