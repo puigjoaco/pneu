@@ -14,6 +14,10 @@ use wayland_protocols::ext::idle_notify::v1::client::{
 };
 use zbus::zvariant::Value;
 
+#[path = "urgent_notice.rs"]
+mod urgent_notice;
+use urgent_notice::Popup;
+
 pub(super) struct Desktop {
     pub route: DesktopRoute,
     present: watch::Receiver<bool>,
@@ -166,9 +170,14 @@ fn thread_link(alert: &AgentAlert) -> Option<String> {
     Some(format!("t3code://threads/{}/{encoded}", route.environment))
 }
 
-fn alert_header(alert: &AgentAlert) -> String {
+fn title_parts(alert: &AgentAlert) -> (&str, &str) {
     let emoji = alert.emoji.as_deref().unwrap_or("🔔").trim();
     let thread = alert.thread.as_deref().unwrap_or(&alert.project).trim();
+    (emoji, thread)
+}
+
+fn alert_header(alert: &AgentAlert) -> String {
+    let (emoji, thread) = title_parts(alert);
     format!("{emoji} {thread}")
 }
 
@@ -237,6 +246,15 @@ async fn play_chime() -> Result<()> {
     Ok(())
 }
 
+fn open_thread(bus: &zbus::Connection, uri: String, token: Option<String>) {
+    let connection = bus.clone();
+    tokio::spawn(async move {
+        let _ = crate::actions::begin_open_uri(&uri, &connection, token.as_deref())
+            .await
+            .await;
+    });
+}
+
 async fn display(
     alert: &AgentAlert,
     mut chime: watch::Receiver<bool>,
@@ -264,6 +282,8 @@ async fn display(
     let link = thread_link(alert);
     let mut tokens = NotificationTokens::default();
     let mut handle = None;
+    let mut popup = None;
+    let mut native_only = false;
     let mut dismissed = false;
     let mut check = tokio::time::interval(Duration::from_secs(1));
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -292,21 +312,40 @@ async fn display(
             false
         };
         if !usable {
+            popup = None;
+            native_only = false;
             dismissed = false;
             if let Some(id) = handle.take() {
                 tokens.remove(id);
                 let _ = proxy.call::<_, _, ()>("CloseNotification", &(id,)).await;
             }
-        } else if handle.is_none() && !dismissed {
+        } else if handle.is_none() && popup.is_none() && !dismissed {
             if chime.has_changed().is_err() {
                 break;
             }
-            handle = Some(post(&proxy, alert, link.is_some()).await?);
-            if chime.has_changed().is_err() || !*present.borrow() {
-                continue;
+            if !native_only {
+                // Watch for withdrawal without consuming a late sound grant during startup.
+                let mut retirement = chime.clone();
+                tokio::select! {
+                    view = Popup::show(alert, link.is_some()) => popup = view,
+                    _ = present.changed() => continue,
+                    _ = retirement.wait_for(|_| false) => break,
+                }
             }
+            if popup.is_none() {
+                if chime.has_changed().is_err()
+                    || !*present.borrow()
+                    || alert.expiry <= crate::now_ms()
+                {
+                    continue;
+                }
+                handle = Some(post(&proxy, alert, link.is_some()).await?);
+            }
+            // Recheck presence, expiry and the screen lock after asynchronous startup.
+            continue;
         }
-        let shown = handle.is_some() || dismissed;
+        let visible = popup.is_some() || handle.is_some();
+        let shown = visible || dismissed;
         // The phone may be asleep. Renew from the PC without waiting for a refresh.
         // On a full writer queue retry on the next tick, including a release.
         if (shown != sent || shown && Instant::now() >= renew_at)
@@ -320,7 +359,7 @@ async fn display(
             _=present.changed()=>{},
             grant=chime.changed()=>{
                 if grant.is_err() {break;}
-                if handle.is_some() && *present.borrow() && alert.expiry > crate::now_ms() {
+                if visible && *present.borrow() && alert.expiry > crate::now_ms() {
                     tokio::spawn(async {
                         if !matches!(timeout(Duration::from_secs(4),play_chime()).await,Ok(Ok(()))) {
                             eprintln!("pneud: desktop alert sound unavailable");
@@ -328,6 +367,20 @@ async fn display(
                     });
                 }
             },
+            event=async { popup.as_mut().unwrap().event().await }, if popup.is_some()=>{
+                popup=None;
+                if chime.has_changed().is_err() || !*present.borrow() || alert.expiry <= crate::now_ms() {
+                    continue;
+                }
+                match (event, link.as_ref()) {
+                    (Some(b'O'), Some(uri)) => {
+                        dismissed=true;
+                        open_thread(&bus, uri.clone(), None);
+                    }
+                    (Some(b'D'), _) => dismissed=true,
+                    _ => native_only=true, // Unexpected loss: show a native notice instead.
+                }
+            }
             signal=signals.next()=>{
                 let Some(signal)=signal else{break;};
                 let Some(id)=handle else{continue;};
@@ -342,13 +395,10 @@ async fn display(
                             && key==id && matches!(action.as_str(),"default"|"open")
                             && let Some(uri)=link.clone() {
                             let token=tokens.take(id,std::time::Instant::now());
-                            let connection=bus.clone();
                             // Opening the thread dismisses only this presentation.
                             handle=None;
                             dismissed=true;
-                            tokio::spawn(async move {
-                                let _=crate::actions::begin_open_uri(&uri,&connection,token.as_deref()).await.await;
-                            });
+                            open_thread(&bus, uri, token);
                             let _=proxy.call::<_,_,()>("CloseNotification",&(id,)).await;
                         }
                     }

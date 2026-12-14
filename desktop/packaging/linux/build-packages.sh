@@ -60,6 +60,7 @@ Homepage: https://stantonmatt.github.io/pneu/
 Installed-Size: 0
 Depends: $shlibs, init-system-helpers (>= 1.52), qt6-qpa-plugins, qt6-wayland
 Recommends: systemd, dbus-user-session, xdg-desktop-portal, pulseaudio-utils
+Suggests: python3-pyqt6.qtquick, qml6-module-qtquick, qml6-module-org-kde-layershell, layer-shell-qt, libqt6svg6, fonts-noto-color-emoji
 Description: Direct file and clipboard sharing between your devices
  Pneu pairs Android phones and computers for encrypted file transfers and
  clipboard sharing. The Linux desktop integration supports Plasma 6 on Wayland.
