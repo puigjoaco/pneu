@@ -79,13 +79,30 @@ class EighthReviewDeviceTest {
         app.preferences.toggle("paused",true);app.preferences.toggle("paused",false);control("release")
         assertFalse(capture.await().getOrThrow());assertNull(app.queue.find(blocked.mediaId));assertFalse(File(blocked.path).exists())
     }
+    @Test(timeout=15000) fun outgoingAcceptsExactlyTwoGiBAndRejectsOneByteOver()=runBlocking<Unit> {
+        val root=File(c.filesDir,"outgoing")
+        val limit=2L*1024*1024*1024
+        val uri=provider.buildUpon().appendPath("complete").build() // Four bytes.
+        // Exercise the real writer against a sparse file without copying 2 GiB.
+        RandomAccessFile(File(root,"quota-fixture"),"rw").use {filler->
+            filler.setLength(limit-3)
+            val rejected=row(uri)
+            try {app.staging.capture(rejected);fail("Exceeded the outgoing quota")}catch(_:LocalCapacityException) {}
+            assertNull(app.queue.find(rejected.mediaId))
+            filler.setLength(limit-4)
+            val accepted=row(uri)
+            assertTrue(app.staging.capture(accepted))
+            assertEquals(4L,app.queue.find(accepted.mediaId)!!.size)
+            assertEquals(limit,root.listFiles()!!.sumOf {it.length()})
+        }
+    }
     @Test(timeout=15000) fun jpegAndCaptureReserveTheSameQuotaWhileOriginalRemainsDurable()=runBlocking<Unit> {
         val original=row(provider.buildUpon().appendPath("image").build());app.staging.capture(original)
         val root=File(c.filesDir,"outgoing");val filler=File(root,"quota-fixture")
         val entered=CountDownLatch(1);val release=CountDownLatch(1);val first=AtomicBoolean(true)
         app.staging.beforePayloadWrite={length->if(first.compareAndSet(true,false)) {
             // Leave only two bytes beyond the compressor's active reservation.
-            RandomAccessFile(filler,"rw").use {it.setLength(512L*1024*1024-root.listFiles()!!.sumOf {f->f.length()}-length-2)}
+            RandomAccessFile(filler,"rw").use {it.setLength(Staging.BYTE_LIMIT-root.listFiles()!!.sumOf {f->f.length()}-length-2)}
             entered.countDown();check(release.await(5,TimeUnit.SECONDS))
         }}
         try {
@@ -94,10 +111,10 @@ class EighthReviewDeviceTest {
             assertTrue(File(original.path).exists());assertEquals(original.transferId,app.queue.find(original.mediaId)!!.transferId)
             val competing=row(provider.buildUpon().appendPath("complete").build())
             try {app.staging.capture(competing);fail("Concurrent write bypassed JPEG reservation")}catch(_:LocalCapacityException) {}
-            assertNull(app.queue.find(competing.mediaId));assertTrue(root.listFiles()!!.sumOf {it.length()}<=512L*1024*1024)
+            assertNull(app.queue.find(competing.mediaId));assertTrue(root.listFiles()!!.sumOf {it.length()}<=Staging.BYTE_LIMIT)
             release.countDown();val optimized=encoding.await()
             assertTrue(optimized.optimized);assertFalse(File(original.path).exists());assertTrue(File(optimized.path).exists())
-            assertEquals(optimized.hash,sha256(File(optimized.path).readBytes()));assertTrue(root.listFiles()!!.sumOf {it.length()}<=512L*1024*1024)
+            assertEquals(optimized.hash,sha256(File(optimized.path).readBytes()));assertTrue(root.listFiles()!!.sumOf {it.length()}<=Staging.BYTE_LIMIT)
         } finally {release.countDown();app.staging.beforePayloadWrite={};filler.delete()}
     }
     @Test(timeout=15000) fun bootDoesNotReadPreferencesAndUnpairedServiceStops()=runBlocking<Unit> {

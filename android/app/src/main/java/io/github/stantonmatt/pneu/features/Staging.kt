@@ -37,7 +37,7 @@ class Staging(private val app: AppGraph, private val deleteCommittedSource:(File
     fun abortSources() {sources.forEach {source->ProviderReads.closeLater {source.close()}}}
     private val dir get()=File(app.context.filesDir,"outgoing").apply {mkdirs()}
     private fun capacity(extra: Long)=synchronized(space) {
-        if(extra + reserved + (dir.listFiles()?.sumOf {it.length()} ?: 0) > 512L*1024*1024 || dir.usableSpace < 16L*1024*1024+extra+reserved) throw LocalCapacityException()
+        if(extra + reserved + (dir.listFiles()?.sumOf {it.length()} ?: 0) > BYTE_LIMIT || dir.usableSpace < 16L*1024*1024+extra+reserved) throw LocalCapacityException()
     }
     private fun writer(output:java.io.OutputStream,row:Outgoing?=null)=ReservingOutputStream(output,
         reserve={length->synchronized(space) {capacity(length);reserved+=length}},
@@ -245,6 +245,7 @@ class Staging(private val app: AppGraph, private val deleteCommittedSource:(File
         try {android.system.Os.fsync(fd)} finally {android.system.Os.close(fd)}
     }
     companion object {
+        internal const val BYTE_LIMIT=2L*1024*1024*1024
         fun clipboardMetadata(row:Outgoing)=json("transfer_id" to row.transferId,"text" to row.text,"created_at" to row.createdAt,"origin" to row.origin).apply {if(row.sensitive)addProperty("sensitive",true)}
         fun metadata(row: Outgoing)=json("transfer_id" to row.transferId,"file_name" to row.fileName,"mime" to row.mime,"size" to row.size,"sha256" to row.hash,"kind" to row.kind,"created_at" to row.createdAt,"source_media_id" to row.mediaId).apply {if(row.isFolder()) {
             remove("source_media_id");addProperty("resume",true);add("folder",json("manifest_len" to requireNotNull(row.folderSummary()).manifestLen))

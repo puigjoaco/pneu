@@ -76,7 +76,7 @@ upload checklist are in [play/](play/checklist.md).
   recipients and ordering stamp before provider access.
 - `features/Staging`: immutable private bytes/hash/fsync before queue insertion.
   A separate four-worker pool bounds provider open/read/close work; ten seconds
-  without progress fails the copy. Outgoing staging has a 512 MiB quota, 16 MiB
+  without progress fails the copy. Outgoing staging has a shared 2 GiB quota, 16 MiB
   free-space reserve and 2048 pending-operation cap. With originals off on
   metered networks, automatic images are JPEG quality 85, long edge ≤2560,
   with EXIF orientation applied; recordings wait. Shared files stay unchanged.
@@ -421,7 +421,8 @@ alert can describe a cryptographic fault and is not a revocation signal.
 - An image optimized for mobile data keeps that representation on retries. Shared
   files are never re-encoded. Deleting an original leaves queued snapshot bytes
   intact; **Don't send** cancels.
-- Staging is bounded to 512 MiB, 16 MiB free reserve and 2048 pending operations.
+- Outgoing staging allows 2 GiB across all pending files and reservations,
+  with a 16 MiB free reserve and a limit of 2048 pending operations.
   Full staging does not evict admitted work. External disk use can consume the
   reserve; Pneu reserves every outgoing payload write before making it visible.
 - A provider with no progress for ten seconds fails admission; at most four stalled

@@ -192,7 +192,7 @@ class PolicyDeviceTest {
             val enabled=ManualEntries.text(app,"Request enabled receive fixture","share");sent(enabled.mediaId);receipt("9")
             home();instrumentation.runOnMainSync {assertEquals("Enabled PC clipboard",context.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString())}
             // Sparse quota fixture reserves no large RAM-backed file or network payload.
-            RandomAccessFile(quota,"rw").use {it.setLength(512L*1024*1024)}
+            RandomAccessFile(quota,"rw").use {it.setLength(Staging.BYTE_LIMIT)}
             val capacity=Outgoing().apply {mediaId="manual:${randomId()}";transferId=randomId();uri=a.toString();kind="file";this.automatic=false;fileName="fixture.png";mime="image/png";createdAt=System.currentTimeMillis()}
             try {app.staging.capture(capacity);fail("Expected quota rejection")} catch(_: LocalCapacityException) {}
             app.prefs.first {it.localCapacity};home();screen("local-staging-capacity")
