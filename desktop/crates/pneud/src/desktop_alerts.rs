@@ -158,14 +158,7 @@ fn visibility(id: &Id, shown: bool) -> Message {
 fn thread_link(alert: &AgentAlert) -> Option<String> {
     let route = alert.desktop.as_ref()?;
     route.validate().ok()?;
-    let (thread, _matter) = alert.thread_ref.as_ref()?.rsplit_once('/')?;
-    if thread.is_empty()
-        || !thread
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':' | b'%'))
-    {
-        return None;
-    }
+    let thread = agent_alerts::t3_thread_id(alert.thread_ref.as_deref()?)?;
     let encoded = thread.replace('%', "%25").replace(':', "%3A");
     Some(format!("t3code://threads/{}/{encoded}", route.environment))
 }
@@ -489,6 +482,7 @@ mod tests {
             "opaque",
             "a/b/c",
             "/x",
+            "id/",
             "id?prompt=1/x",
             "new#fragment/x",
         ] {

@@ -1792,8 +1792,14 @@ This generic extension requires `mesh`, an authenticated computer/phone link,
 and `alert_v1` in both HELLOs. Never send these frames to older peers. Alerts
 are available on mobile data even when ordinary content is Wi-Fi-only, including
 the SMS-only transport route. They do not depend on Ring willingness or DND.
-The phone treats `thread_ref` as opaque. The optional Linux action interprets
-`THREAD_ID/MATTER` solely to construct a local T3 Code link.
+The phone treats `thread_ref` as opaque. For `THREAD_ID/MATTER`, the sending
+daemon queues withdrawals of earlier live alerts for the same T3 thread in
+the transaction that queues the new alert. It compares the entire thread ID
+literally (ASCII letters, digits, hyphen, underscore, colon or percent sign).
+The matter is a single nonblank path segment. Other references match exactly.
+The full reference is retained on the wire and the optional Linux action
+uses its thread ID to construct a local T3 Code link. Display titles are
+never replacement keys.
 
 With `alert_pc_v1` negotiated, a computer may include `desktop` in ALERT.
 It contains a T3 `environment` (1–128 ASCII letters, digits, hyphens or

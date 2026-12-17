@@ -1,6 +1,39 @@
 //! Durable urgent alerts; ALERT_STATE is the application receipt.
 use super::*;
 use rusqlite::{OptionalExtension, params};
+
+// T3 supplies THREAD_ID/MATTER. Keep the full reference on the wire and in
+// storage, including for older rows that predate thread-wide replacement.
+pub(super) fn t3_thread_id(reference: &str) -> Option<&str> {
+    let (thread, matter) = reference.rsplit_once('/')?;
+    (!thread.is_empty()
+        && !matter.trim().is_empty()
+        && thread
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':' | b'%')))
+    .then_some(thread)
+}
+
+fn superseded_alerts(tx: &rusqlite::Transaction<'_>, alert: &AgentAlert) -> Result<Vec<AgentAlert>> {
+    let mut replaced = Vec::new();
+    let Some(reference) = alert.thread_ref.as_deref() else {
+        return Ok(replaced);
+    };
+    let thread = t3_thread_id(reference);
+    let mut q = tx.prepare(
+        "SELECT thread_ref,payload FROM agent_alerts WHERE thread_ref IS NOT NULL
+         AND id!=? AND state NOT IN ('done','withdrawn','expired','calendar','calendar_update')",
+    )?;
+    let mut rows = q.query([alert.id.as_str()])?;
+    while let Some(row) = rows.next()? {
+        let other: String = row.get(0)?;
+        if other == reference || thread.is_some_and(|id| t3_thread_id(&other) == Some(id)) {
+            replaced.push(serde_json::from_str(&row.get::<_, String>(1)?)?);
+        }
+    }
+    Ok(replaced)
+}
+
 pub(super) fn for_phone(mut alert: AgentAlert, route: Option<&DesktopRoute>) -> AgentAlert {
     if alert.op != "show" || alert.desktop.as_ref() != route {
         alert.desktop = None;
@@ -38,22 +71,30 @@ impl Core {
             let tx=db.transaction()?;
             tx.execute("UPDATE agent_alerts SET state='expired',result=NULL WHERE id=? AND state NOT IN ('done','withdrawn','expired','calendar') AND json_extract(payload,'$.expiry')<=?",params![alert.id.as_str(),crate::now_ms() as i64])?;
             let state:Option<String>=tx.query_row("SELECT state FROM agent_alerts WHERE id=?",[alert.id.as_str()],|r|r.get(0)).optional()?;
-            ensure!(!state.is_some_and(|s|matches!(s.as_str(),"done"|"withdrawn"|"expired")),"alert already final");
+            ensure!(!matches!(state.as_deref(), Some("done" | "withdrawn" | "expired")), "alert already final");
             let previous:Option<String>=tx.query_row("SELECT payload FROM agent_alerts WHERE id=?",[alert.id.as_str()],|r|r.get(0)).optional()?;
             if let Some(previous)=previous {
                 let previous:AgentAlert=serde_json::from_str(&previous)?;
                 if previous==alert {tx.commit()?;return Ok(());}
                 ensure!(alert.created>previous.created,"an update must have a newer creation/revision timestamp");
             }
-            if let Some(thread)=&alert.thread_ref {
-                let mut q=tx.prepare("SELECT payload FROM agent_alerts WHERE thread_ref=? AND id!=? AND state NOT IN ('done','withdrawn','expired','calendar')")?;
-                let rows=q.query_map(params![thread,alert.id.as_str()],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;drop(q);
-                for row in rows {let mut old:AgentAlert=serde_json::from_str(&row)?;old.op="withdraw".into();
+            // An edit to an existing Calendar event still needs delivery, but
+            // must neither replace a pending alarm nor be withdrawn by one.
+            let calendar_edit = matches!(state.as_deref(), Some("calendar" | "calendar_update"));
+            if alert.op == "show" && alert.expiry > crate::now_ms() && !calendar_edit {
+                for mut old in superseded_alerts(&tx, &alert)? {
+                    old.op = "withdraw".into();
                     tx.execute("UPDATE agent_alerts SET payload=?,state='withdrawn',result=NULL WHERE id=?",params![serde_json::to_string(&old)?,old.id.as_str()])?;
                     tx.execute("DELETE FROM agent_alert_receipts WHERE id=?",[old.id.as_str()])?;
                 }
             }
-            tx.execute("INSERT INTO agent_alerts(id,thread_ref,payload,state) VALUES(?,?,?,'queued') ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,thread_ref=excluded.thread_ref,state='queued',result=NULL",params![alert.id.as_str(),alert.thread_ref,serde_json::to_string(&alert)?])?;
+            let queued = if calendar_edit { "calendar_update" } else { "queued" };
+            tx.execute(
+                "INSERT INTO agent_alerts(id,thread_ref,payload,state) VALUES(?,?,?,?)
+                 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,thread_ref=excluded.thread_ref,
+                 state=excluded.state,result=NULL",
+                params![alert.id.as_str(),alert.thread_ref,serde_json::to_string(&alert)?,queued],
+            )?;
             tx.execute("DELETE FROM agent_alert_receipts WHERE id=?",[alert.id.as_str()])?;tx.commit()?;Ok(())
         }).await?;
         self.agent_alert_status(id).await
@@ -73,6 +114,7 @@ impl Core {
             db.execute("UPDATE agent_alerts SET state='expired',result=NULL WHERE id=? AND state NOT IN ('done','withdrawn','expired','calendar') AND json_extract(payload,'$.expiry')<=?",params![id.as_str(),crate::now_ms() as i64])?;
             let row:Option<(String,Option<String>)>=db.query_row("SELECT state,result FROM agent_alerts WHERE id=?",[id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             let (state,result)=row.context("unknown alert id")?;
+            let state = if state == "calendar_update" { "queued" } else { &state };
             let v=result.map(|s|serde_json::from_str(&s)).transpose()?.unwrap_or_else(||serde_json::json!({"id":id,"state":state}));Ok(v)
         }).await
     }
@@ -283,6 +325,140 @@ mod tests {
         assert!(for_phone(a.clone(), None).desktop.is_none());
         a.op = "withdraw".into();
         assert!(for_phone(a, Some(&route)).desktop.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn agent_alert_replaces_only_the_same_t3_thread_across_restart() -> Result<()> {
+        let (_dir, core, peer) = fixture().await?;
+        let mut first = alert(Some("mcp:launch:one%3A_1/first"));
+        first.thread = Some("Review".into());
+        core.agent_alert(first.clone()).await?;
+        let receipt = AgentAlertState {
+            id: first.id.clone(),
+            created: first.created,
+            state: "snoozed".into(),
+            until: Some(first.created + 300_000),
+            day: None,
+            seq: Some(1),
+        };
+        core.receive_agent_alert_state(peer.clone(), receipt.clone())
+            .await?;
+        let mut other = alert(Some("mcp:launch:one%3A_10/first"));
+        other.thread = first.thread.clone();
+        core.agent_alert(other.clone()).await?;
+        let mut newest = alert(Some("mcp:launch:one%3A_1/second"));
+        newest.thread = Some("Renamed".into());
+        core.agent_alert(newest.clone()).await?;
+
+        // A late receipt must not cancel the pending withdrawal on reconnect.
+        core.receive_agent_alert_state(peer.clone(), receipt)
+            .await?;
+        let paths = core.paths.clone();
+        let config = core.config();
+        core.shutdown_actions().await?;
+        drop(core);
+        let core = Core::new(paths, config, Arc::new(Silent)).await?;
+        assert_eq!(
+            core.agent_alert_status(first.id.clone()).await?["state"],
+            "withdrawn"
+        );
+        assert_eq!(
+            core.agent_alert_status(other.id.clone()).await?["state"],
+            "queued"
+        );
+        assert!(core.agent_alert(first.clone()).await.is_err());
+        first.op = "withdraw".into();
+        assert_eq!(
+            core.outgoing_agent_alerts(peer).await?,
+            vec![first, other, newest]
+        );
+        core.shutdown_actions().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn agent_alert_preserves_closed_alerts_and_unrelated_references() -> Result<()> {
+        let (_dir, core, peer) = fixture().await?;
+        for state in ["done", "calendar"] {
+            let old = alert(Some(&format!("import:codex:123/{state}")));
+            core.agent_alert(old.clone()).await?;
+            core.receive_agent_alert_state(
+                peer.clone(),
+                AgentAlertState {
+                    id: old.id,
+                    created: old.created,
+                    state: state.into(),
+                    seq: Some(1),
+                    until: None,
+                    day: (state == "calendar").then(|| "2026-12-17".into()),
+                },
+            )
+            .await?;
+        }
+        let mut expected = Vec::new();
+        for reference in [
+            None,
+            Some("import:codex:123"),
+            Some("import:codex:123/a/b"),
+            Some("import:codex:123/"),
+            Some("import:codex:123/current"),
+        ] {
+            let a = alert(reference);
+            core.agent_alert(a.clone()).await?;
+            expected.push(a);
+        }
+        let mut expired = alert(Some("import:codex:123/late"));
+        expired.created = 1;
+        expired.expiry = 2;
+        core.agent_alert(expired).await?;
+        assert_eq!(core.outgoing_agent_alerts(peer).await?, expected);
+        core.shutdown_actions().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn agent_alert_calendar_revisions_do_not_replace_or_get_replaced() -> Result<()> {
+        let (_dir, core, peer) = fixture().await?;
+        let mut saved = alert(Some("thread/event"));
+        let mut receipt = AgentAlertState {
+            id: saved.id.clone(),
+            created: saved.created,
+            state: "calendar".into(),
+            day: Some("2026-12-17".into()),
+            until: None,
+            seq: Some(1),
+        };
+        core.agent_alert(saved.clone()).await?;
+        core.receive_agent_alert_state(peer.clone(), receipt.clone())
+            .await?;
+        let pending = alert(Some("thread/pending"));
+        core.agent_alert(pending.clone()).await?;
+        // Multiple updates while the phone is offline must still target the event.
+        for _ in 0..2 {
+            saved.created += 1;
+            assert_eq!(core.agent_alert(saved.clone()).await?["state"], "queued");
+            assert_eq!(
+                core.agent_alert_status(pending.id.clone()).await?["state"],
+                "queued"
+            );
+        }
+        let latest = alert(Some("thread/latest"));
+        core.agent_alert(latest.clone()).await?;
+        let mut withdrawn = pending;
+        withdrawn.op = "withdraw".into();
+        assert_eq!(
+            core.outgoing_agent_alerts(peer.clone()).await?,
+            vec![saved.clone(), withdrawn, latest]
+        );
+        receipt.created = saved.created;
+        receipt.seq = Some(2);
+        core.receive_agent_alert_state(peer, receipt).await?;
+        assert_eq!(
+            core.agent_alert_status(saved.id).await?["state"],
+            "calendar"
+        );
+        core.shutdown_actions().await?;
         Ok(())
     }
 

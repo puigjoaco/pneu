@@ -51,8 +51,12 @@ source "$PNEU_INSTALLER"
                 .lines()
                 .filter(|line| line.starts_with("install "))
                 .count(),
-            5
+            6
         );
+        assert!(calls.contains(&format!(
+            "{}/.local/share/icons/hicolor/scalable/apps/pneu-urgent.svg",
+            dir.path().display()
+        )));
         assert!(calls.contains(&format!(
             "{}/.config/systemd/user/pneud.service",
             dir.path().display()

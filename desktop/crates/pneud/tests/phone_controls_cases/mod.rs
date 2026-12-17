@@ -330,17 +330,17 @@ async fn connect_alert_with_desktop(h:&Harness,phone:&Phone,desktop:bool)->Resul
 #[tokio::test]
 async fn agent_alert_fake_phone_offline_reconnect_receipt_and_withdraw()->Result<()> {
     let dir=test_support::scratch()?;
-    let configured=DesktopRoute{environment:"env-1".into(),targets:vec![Hash::new("a".repeat(64))?]};
+    let configured=DesktopRoute{environment:"env-1".into(),targets:vec![Hash::new("a".repeat(64))?],chime:None};
     std::fs::create_dir_all(dir.path().join("config"))?;
     std::fs::write(dir.path().join("config/desktop-alerts.toml"),toml::to_string(&configured)?)?;
     let h=Harness::with_dir(dir).await?;let phone=h.phone("alert-phone")?;drop(h.pair(&phone).await?);
     until(||h.core.connected_devices().is_empty()).await?;
     let (listener,_owner)=ipc::bind(&h.core.paths.socket)?;let (stop,rx)=tokio::sync::watch::channel(false);
     let server=tokio::spawn(ipc::serve(h.core.clone(),listener,rx));
-    let now=pneud::now_ms();let alert=AgentAlert{desktop:None,id:Id::new("aa".repeat(16))?,op:"show".into(),project:"Demo".into(),line1:"Review needed".into(),line2:None,emoji:None,thread:None,thread_ref:Some("opaque-reference".into()),suggest:None,due:None,created:now,expiry:now+43_200_000};
+    let now=pneud::now_ms();let alert=AgentAlert{desktop:None,id:Id::new("aa".repeat(16))?,op:"show".into(),project:"Demo".into(),line1:"Review needed".into(),line2:None,emoji:None,thread:None,thread_ref:Some("thread-1/first".into()),suggest:None,due:None,created:now,expiry:now+43_200_000};
     let result:Result<()>=async {
         let mut injected=alert.clone();
-        injected.desktop=Some(DesktopRoute{environment:"other".into(),targets:vec![Hash::new("b".repeat(64))?]});
+        injected.desktop=Some(DesktopRoute{environment:"other".into(),targets:vec![Hash::new("b".repeat(64))?],chime:None});
         let result=ipc::request(&h.core.paths.socket,Command::AgentAlert{alert:injected,wait_secs:0}).await?;assert_eq!(result["state"],"queued");
         // A negotiated phone sees the stored local route, a legacy phone sees no route.
         let mut tls=connect_alert_with_desktop(&h,&phone,true).await?;
@@ -357,10 +357,20 @@ async fn agent_alert_fake_phone_offline_reconnect_receipt_and_withdraw()->Result
         write_frame(&mut tls,&Message::AlertState(AgentAlertState{seq:None,id:alert.id.clone(),created:now,state:"snoozed".into(),until:Some(now+300_000),day:None})).await?;
         let outcome=ipc::request(&h.core.paths.socket,Command::AgentAlertStatus{id:alert.id.clone(),wait_secs:5}).await?;assert_eq!(outcome["state"],"snoozed");assert_eq!(outcome["until"],now+300_000);
         disconnect(&h,&phone,tls).await?;
-        ipc::request(&h.core.paths.socket,Command::AgentAlertWithdraw{id:alert.id.clone()}).await?;
+        // While offline, a different matter in this thread replaces the snoozed alert.
+        let mut replacement = alert.clone();
+        replacement.id = Id::new("bb".repeat(16))?;
+        replacement.thread_ref = Some("thread-1/second".into());
+        ipc::request(&h.core.paths.socket, Command::AgentAlert {
+            alert: replacement.clone(), wait_secs: 0,
+        }).await?;
         let mut tls=connect_alert_with_desktop(&h,&phone,true).await?;
         assert!(matches!(next(&mut tls).await?,Message::Alert(a) if a.op=="withdraw" && a.id==alert.id && a.desktop.is_none()));
         write_frame(&mut tls,&Message::AlertState(AgentAlertState{seq:None,id:alert.id.clone(),created:now,state:"withdrawn".into(),until:None,day:None})).await?;
+        replacement.desktop = expected.desktop;
+        assert_eq!(next(&mut tls).await?, Message::Alert(replacement.clone()));
+        ipc::request(&h.core.paths.socket, Command::AgentAlertWithdraw { id: replacement.id.clone() }).await?;
+        assert!(matches!(next(&mut tls).await?, Message::Alert(a) if a.op=="withdraw" && a.id==replacement.id));
         disconnect(&h,&phone,tls).await?;Ok(())
     }.await;
     stop.send_replace(true);server.await??;h.stop().await?;result
