@@ -282,7 +282,12 @@ a storage stall can delay reading until the peer's PONG deadline. All writes
 flush within their deadlines. Idle file workers have no transfer deadline.
 The daemon allows sixteen established peer sessions, with separate headroom for
 sixteen inbound and four outbound candidate handshakes (36 transport slots in
-total). Unknown pairing admission is limited to once per second.
+total). Of the inbound ones, at most four can come from one source address and
+eight from IPv6, where one host can use many addresses. Refused connections,
+failed ones and errors from the listener are counted into at most one log line per
+minute for each message, without addresses. A listener error does not stop the
+daemon. Unknown pairing admission is limited to once per second, and an unpaired
+device has three seconds for each handshake message instead of ten.
 The dialer drives periodic PINGs; the acceptor answers them. Cache pruning runs
 hourly. Successful retries
 retire failed-save previews by reopening without following links and checking
@@ -317,6 +322,10 @@ staging file fsync,
 rename without replacement, destination/new-ancestor fsync, receipt transaction,
 then ACK. Commit consumes the verified streamed count/digest and checks staged
 length; it never rehashes completed file contents or repeats the file fsync.
+On Linux and macOS, control and text-direction characters in received names become
+`_`, and a file or a folder root loses surrounding whitespace and leading dots.
+Entries inside a folder keep them. Notifications, transfer rows and clipboard file
+references use the same mapped name.
 Existing selected-folder permissions are preserved. Each save folder
 has its own daemon-owned private `.pneu-staging/`: all bytes inside are disposable.
 The store records each folder before stage creation; startup attempts cleanup of

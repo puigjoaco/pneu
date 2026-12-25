@@ -23,10 +23,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
     },
     time::Duration,
@@ -305,10 +305,46 @@ impl NotificationJob {
 // replace its session even when every established slot is occupied.
 const SESSION_LIMIT: usize = 16;
 const ADMISSION_LIMIT: usize = 16;
+// Nothing identifies an inbound connection before its handshake, so its source
+// address bounds the room it can hold. One host can use many IPv6 addresses at
+// once: all of them together are bounded too, and leave room for other sources.
+const SOURCE_ADMISSION_LIMIT: usize = 4;
+const IPV6_ADMISSION_LIMIT: usize = 8;
+// Accept failures such as a full descriptor table last until something ends.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+// An unpaired dialer holds the only provisional slot. Its user has already
+// confirmed, so it sends HELLO right after TLS and PAIR_REQUEST right after our
+// HELLO: each wait covers at most one round trip and local work.
+const PROVISIONAL_TIMEOUT: Duration = Duration::from_secs(3);
 // Outbound candidate handshakes never borrow the inbound reserve. Account for
 // their own headroom in the total socket cap as well as the admission cap.
 const OUTBOUND_ADMISSION_LIMIT: usize = 4;
 const TRANSPORT_LIMIT: usize = SESSION_LIMIT + ADMISSION_LIMIT + OUTBOUND_ADMISSION_LIMIT;
+/// Room for one inbound connection until it is admitted, with its source.
+type Ingress = (IpAddr, tokio::sync::OwnedSemaphorePermit);
+/// Each waiting connection owns the only strong reference to its room. The
+/// permit and the count of its source are released together, however it ends.
+#[derive(Default)]
+struct Waiting(Vec<Weak<Ingress>>);
+impl Waiting {
+    fn admit(&mut self, ingress: &Arc<Semaphore>, address: IpAddr) -> Option<Arc<Ingress>> {
+        let source = address.to_canonical();
+        self.0.retain(|room| room.strong_count() > 0);
+        let held = self.0.iter().filter_map(|room| Some(room.upgrade()?.0));
+        let (mut same, mut ipv6) = (0, 0);
+        for other in held {
+            same += usize::from(other == source);
+            ipv6 += usize::from(other.is_ipv6());
+        }
+        if same >= SOURCE_ADMISSION_LIMIT || (source.is_ipv6() && ipv6 >= IPV6_ADMISSION_LIMIT) {
+            return None;
+        }
+        let room = Arc::new((source, ingress.clone().try_acquire_owned().ok()?));
+        self.0.push(Arc::downgrade(&room));
+        Some(room)
+    }
+}
 const NOTIFICATION_LIMIT: usize = 16;
 const EXPLICIT_IMAGE_LIMIT: usize = 8;
 // FILE_BEGIN has no batch id. Freeze ordering and group membership at BEGIN,
@@ -1262,7 +1298,6 @@ impl Core {
             config.save(&paths.config)?;
         }
         let outbox = crate::outbox::Outbox::open(store.clone(), &paths.data.join("outbox"))?;
-        outbox.recover_startup(config.queue_offline).await?;
         let admission = Arc::new(Mutex::new(Admission {
             peers: store.peers().await?,
             ..Default::default()
@@ -2223,7 +2258,6 @@ impl Core {
         let clipboard = self.clipboard.clone();
         let ui = self.ui.clone();
         let settings = self.config.clone();
-        let retry_disconnected = self.outbox.retry_disconnected.clone();
         let events = self.events.clone();
         let mut member = self.self_member();
         member.name = config.name.clone();
@@ -2248,7 +2282,6 @@ impl Core {
                     allowed: Vec::new(),
                 });
             }
-            retry_disconnected.store(config.queue_offline, Ordering::SeqCst);
             settings.send_replace(config);
             clipboard.event(ClipboardEvent::Mode(
                 if settings.borrow().clipboard_sync_to_phone {
@@ -3099,8 +3132,9 @@ impl Core {
         } else {
             None
         };
-        let semaphore = self.ingress.clone();
-        let transports = self.transports.clone();
+        let mut waiting = Waiting::default();
+        let mut repeated = crate::diagnostics::Repeated::default();
+        let mut accept_after = None;
         let supervisor = mesh::Task::spawn(self.clone().mesh_supervise());
         let mut tasks = JoinSet::new();
         let mut shutdown = self.shutdown.subscribe();
@@ -3127,12 +3161,31 @@ impl Core {
                     }
                 },
                 _ = prune.tick() => { if let Err(e) = self.prune_cache().await { self.error(None,format!("cache pruning failed: {e}")); } },
-                Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-                accepted = listener.accept() => {
-                    let (stream,_) = accepted?;
-                    if let (Ok(permit), Ok(transport)) = (semaphore.clone().try_acquire_owned(), transports.clone().try_acquire_owned()) {
-                        let core = self.clone();
-                        tasks.spawn(Box::pin(async move { let _transport = transport; let mut stop = core.shutdown.subscribe(); if *stop.borrow() { return; } let outcome = tokio::select! { biased; _ = stop.changed() => Ok(()), outcome = Box::pin(core.clone().connection(stream, permit)) => outcome }; if let Err(e) = outcome { let reason = if let Some(protocol) = e.downcast_ref::<ProtocolError>() { format!("protocol {:?}",decode_code(protocol)) } else if let Some(io) = e.downcast_ref::<std::io::Error>() { format!("transport {:?}",io.kind()) } else { "transport or local state failure".into() }; core.error(None,format!("connection closed: {reason}")); } }));
+                Some(ended) = tasks.join_next(), if !tasks.is_empty() => {
+                    if let Ok(Some(message)) = ended { repeated.note(message); }
+                },
+                _ = retry_timer(repeated.due()) => {
+                    for line in repeated.take() { self.error(None, line); }
+                },
+                _ = retry_timer(accept_after) => accept_after = None,
+                accepted = self.accept(&listener), if accept_after.is_none() => match accepted {
+                    Ok((stream, address)) => {
+                        let permit = waiting.admit(&self.ingress, address.ip());
+                        let transport = self.transports.clone().try_acquire_owned().ok();
+                        if let Some((permit, transport)) = permit.zip(transport) {
+                            let core = self.clone();
+                            tasks.spawn(Box::pin(async move { let _transport = transport; core.serve_connection(stream, permit).await }));
+                        } else {
+                            repeated.note("connection refused: too many are waiting for admission".into());
+                        }
+                    }
+                    Err(error) => {
+                        // A connection that ended in the queue used up its own turn.
+                        use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
+                        if !matches!(error.kind(), ConnectionAborted | ConnectionReset) {
+                            accept_after = Some(Instant::now() + ACCEPT_RETRY);
+                        }
+                        repeated.note(format!("accepting connections failed: {error}"));
                     }
                 }
             }
@@ -3167,6 +3220,39 @@ impl Core {
         );
         Ok(())
     }
+    async fn accept(&self, listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
+        #[cfg(test)]
+        for (site, kind) in [
+            ("accept", std::io::ErrorKind::Other),
+            ("accept_aborted", std::io::ErrorKind::ConnectionAborted),
+        ] {
+            self.store.fault(site).map_err(|_| kind)?;
+        }
+        listener.accept().await
+    }
+    /// Returns the message to report if the connection failed.
+    async fn serve_connection(
+        self: Arc<Self>,
+        stream: TcpStream,
+        permit: impl Send,
+    ) -> Option<String> {
+        let mut stop = self.shutdown.subscribe();
+        if *stop.borrow() {
+            return None;
+        }
+        let error = tokio::select! { biased;
+            _ = stop.changed() => return None,
+            outcome = Box::pin(self.clone().connection(stream, permit)) => outcome.err()?,
+        };
+        let reason = if let Some(protocol) = error.downcast_ref::<ProtocolError>() {
+            format!("protocol {:?}", decode_code(protocol))
+        } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            format!("transport {:?}", io.kind())
+        } else {
+            "transport or local state failure".into()
+        };
+        Some(format!("connection closed: {reason}"))
+    }
     fn optional<T>(&self, result: Result<T>, operation: &str) -> Option<T> {
         match result {
             Ok(value) => Some(value),
@@ -3191,11 +3277,7 @@ impl Core {
             })
             .await
     }
-    async fn connection(
-        self: Arc<Self>,
-        stream: TcpStream,
-        permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> Result<()> {
+    async fn connection(self: Arc<Self>, stream: TcpStream, permit: impl Send) -> Result<()> {
         Box::pin(async move {
             // Capture before TLS/HELLO without waiting behind lifecycle disk
             // work. Registration rechecks this authority under the pairing gate.
@@ -3210,7 +3292,7 @@ impl Core {
             let config = crate::tls::server_config(&self.identity, verifier.clone())?;
             let peer_address = stream.peer_addr()?;
             let handshake = tokio::time::timeout(
-                Duration::from_secs(10),
+                HANDSHAKE_TIMEOUT,
                 TlsAcceptor::from(Arc::new(config)).accept(stream),
             )
             .await;
@@ -3273,7 +3355,12 @@ impl Core {
                 .await?;
                 return Ok(());
             }
-            let mut hello = match read_handshake(&mut tls).await? {
+            let limit = if _setup_incoming.is_some() {
+                PROVISIONAL_TIMEOUT
+            } else {
+                HANDSHAKE_TIMEOUT
+            };
+            let mut hello = match read_handshake_within(&mut tls, limit).await? {
                 Message::Hello(h) => h,
                 Message::Error(error) => {
                     if error.code == ErrorCode::VersionMismatch {
@@ -3364,12 +3451,7 @@ impl Core {
                 ));
             }
             let setup_sent = local_hello.setup.clone().map(|h| (h, setup_revision));
-            crate::transport::send(
-                &mut tls,
-                &Message::Hello(local_hello),
-                Duration::from_secs(10),
-            )
-            .await?;
+            crate::transport::send(&mut tls, &Message::Hello(local_hello), limit).await?;
             let known = self
                 .admission
                 .lock()
@@ -3384,7 +3466,8 @@ impl Core {
                     return Ok(());
                 }
             } else {
-                let token = match read_handshake(&mut tls).await? {
+                let request = read_handshake_within(&mut tls, PROVISIONAL_TIMEOUT);
+                let token = match request.await? {
                     Message::PairRequest(p) => p.token,
                     Message::Members(_) => {
                         send_error(&mut tls, ErrorCode::UnexpectedMessage).await?;
@@ -3526,7 +3609,7 @@ impl Core {
         mut hello: Hello,
         fp: Hash,
         peer_address: SocketAddr,
-        permit: tokio::sync::OwnedSemaphorePermit,
+        permit: impl Send,
         captured: Store,
         outbound: bool,
         allow_recovery: bool,
@@ -4607,7 +4690,7 @@ impl Core {
                                 let desktop = self.desktop_alerts.as_ref().expect("negotiated desktop");
                                 offers.receive(offer, desktop, &write_tx)?;
                             }
-                            Message::AlertState(state) if phone_controls::eligible(hello,CAP_ALERT) => {self.receive_agent_alert_state(hello.device_id.clone(),state).await?;},
+                            Message::AlertState(state) if phone_controls::eligible(hello,CAP_ALERT) => {store.receive_agent_alert_state(hello.device_id.clone(),state).await?;},
                             Message::RingState(state) if phone_controls::eligible(hello, CAP_RING) => { self.receive_phone_ring(&store, hello, state); },
                             Message::Error(error)=>{
                                 if error.code == ErrorCode::Closing && hello.capabilities.iter().any(|c| c == "setup") && self.connection_current(&store, &hello.device_id) {
@@ -4780,7 +4863,7 @@ impl Core {
                         permit?.send(Message::Alert(agent_alerts::for_phone(alert, route)));
                     },
                     _=alert_poll.tick(),if phone_controls::eligible(hello,CAP_ALERT) && alert_pending.is_empty()=>{
-                        alert_pending=self.outgoing_agent_alerts(hello.device_id.clone()).await?.into();
+                        alert_pending=store.outgoing_agent_alerts(hello.device_id.clone()).await?.into();
                     },
                 }
             }Ok(())
@@ -5251,7 +5334,7 @@ impl Core {
                         device,
                         Event::TransferStarted {
                             device: device.clone(),
-                            metadata: begin,
+                            metadata: shown(&begin),
                         },
                     );
                     if state.begin.resume == Some(true) {
@@ -5595,7 +5678,7 @@ impl Core {
                                     scope,
                                     origin,
                                     ReceiptNotice::SaveFailed {
-                                        metadata: Box::new(state.begin.clone()),
+                                        metadata: Box::new(shown(&state.begin)),
                                         code,
                                         destination: state.storage_kind,
                                         folder: state.storage_folder(&self.paths).to_owned(),
@@ -5618,7 +5701,7 @@ impl Core {
                                 self.queue_file_actions(
                                     (scope, origin),
                                     file,
-                                    state.begin.clone(),
+                                    shown(&state.begin),
                                     state.config.clone(),
                                     state.save_error,
                                     #[cfg(target_os = "linux")]
@@ -5967,10 +6050,8 @@ impl Core {
             let destination =
                 if state.begin.kind == FileKind::ClipboardImage || !state.config.save_to_folder {
                     cache_basename(&state.begin.file_name)
-                } else if state.begin.folder.is_some() {
-                    crate::folders::root_name(&state.begin.file_name)
                 } else {
-                    local_name(&state.begin.file_name, 255)
+                    saved_name(&state.begin)
                 };
             // Folders write content straight into their private tree, so the
             // stream size is also the temporary space a folder needs.
@@ -6718,7 +6799,10 @@ async fn read_ready_frame<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 async fn read_handshake(tls: &mut TlsStream<TcpStream>) -> Result<Message> {
-    match tokio::time::timeout(Duration::from_secs(10), read_frame(tls)).await {
+    read_handshake_within(tls, HANDSHAKE_TIMEOUT).await
+}
+async fn read_handshake_within(tls: &mut TlsStream<TcpStream>, limit: Duration) -> Result<Message> {
+    match tokio::time::timeout(limit, read_frame(tls)).await {
         Ok(Ok(Some(m))) => Ok(m),
         Ok(Err(e)) => {
             let _ = send_error(tls, decode_code(&e)).await;
@@ -6752,6 +6836,23 @@ fn nack(id: Id, code: NackCode) -> Message {
         retryable: code.retryable(),
         message: None,
     })
+}
+/// The name that a received file or folder asks for in the save folder.
+fn saved_name(begin: &FileBegin) -> String {
+    if begin.folder.is_some() {
+        crate::folders::root_name(&begin.file_name)
+    } else {
+        local_name(&begin.file_name, 255)
+    }
+}
+/// Metadata for the user, who sees the name that the file has on this disk.
+/// Receipts and resume records keep the one from the wire.
+fn shown(begin: &FileBegin) -> FileBegin {
+    FileBegin {
+        #[cfg(unix)]
+        file_name: saved_name(begin),
+        ..begin.clone()
+    }
 }
 async fn send_error(tls: &mut TlsStream<TcpStream>, code: ErrorCode) -> Result<()> {
     crate::transport::close(tls, &[error_message(code)]).await
@@ -15096,6 +15197,7 @@ mod tests {
         core.shutdown_actions().await?;
         Ok(())
     }
+    include!("connection_tests.rs");
     include!("resume_tests.rs");
     include!("folder_tests.rs");
     include!("core_sms_tests.rs");

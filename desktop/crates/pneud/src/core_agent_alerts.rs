@@ -135,14 +135,20 @@ impl Core {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
+}
+// A session uses its own store, so nothing here outlives the pairing it began with.
+impl Store {
     pub(super) async fn outgoing_agent_alerts(&self, peer: Id) -> Result<Vec<AgentAlert>> {
         let now = crate::now_ms();
-        self.store.call(move |db| {
-            let mut q=db.prepare("SELECT a.payload,a.state,(SELECT peer FROM agent_alert_authority WHERE id=a.id) FROM agent_alerts a WHERE (a.state NOT IN ('done','calendar','expired') OR EXISTS(SELECT 1 FROM agent_alert_authority owner WHERE owner.id=a.id AND owner.peer!=?1)) AND NOT EXISTS(SELECT 1 FROM agent_alert_receipts r WHERE r.id=a.id AND r.peer=?1) ORDER BY a.rowid LIMIT 128")?;
+        self.while_paired(&peer.clone(), move |tx| {
+            // Only a phone that may have the alert is told to withdraw it. Any other would
+            // keep the id as withdrawn, and not every app reopens it when its turn comes.
+            let mut q=tx.prepare("SELECT a.payload,a.state,(SELECT peer FROM agent_alert_authority WHERE id=a.id) AS owner FROM agent_alerts a WHERE CASE WHEN a.state='withdrawn' OR owner!=?1 THEN EXISTS(SELECT 1 FROM agent_alert_offers o WHERE o.id=a.id AND o.peer=?1) ELSE a.state NOT IN ('done','calendar','expired') END AND NOT EXISTS(SELECT 1 FROM agent_alert_receipts r WHERE r.id=a.id AND r.peer=?1) ORDER BY a.rowid LIMIT 128")?;
             let rows=q.query_map([peer.as_str()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;drop(q);let mut out=vec![];
             for (row,state,authority) in rows {let mut alert:AgentAlert=serde_json::from_str(&row)?;
                 if state=="withdrawn" || authority.as_deref().is_some_and(|owner|owner!=peer.as_str()){alert.op="withdraw".into();}
-                if alert.expiry<=now && alert.op=="show" {db.execute("UPDATE agent_alerts SET state='expired',result=NULL WHERE id=? AND state NOT IN ('done','withdrawn','calendar')",[alert.id.as_str()])?;continue;}
+                if alert.expiry<=now && alert.op=="show" {tx.execute("UPDATE agent_alerts SET state='expired',result=NULL WHERE id=? AND state NOT IN ('done','withdrawn','calendar')",[alert.id.as_str()])?;continue;}
+                tx.execute("INSERT OR IGNORE INTO agent_alert_offers VALUES(?,?)",params![alert.id.as_str(),peer.as_str()])?;
                 out.push(alert);
             }Ok(out)
         }).await
@@ -153,9 +159,15 @@ impl Core {
         state: AgentAlertState,
     ) -> Result<()> {
         state.validate()?;
-        self.store
-            .call(move |db| {
-                let tx = db.transaction()?;
+        self
+            .while_paired(&peer.clone(), move |tx| {
+                // Any other report, even of an old revision, shows that this phone has the alert.
+                if state.state != "withdrawn" {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO agent_alert_offers SELECT id,? FROM agent_alerts WHERE id=?",
+                        params![peer.as_str(), state.id.as_str()],
+                    )?;
+                }
                 let payload: Option<String> = tx
                     .query_row(
                         "SELECT payload FROM agent_alerts WHERE id=?",
@@ -180,6 +192,15 @@ impl Core {
                     if prior_authority.is_none() && previous.as_ref().is_some_and(|old|
                         matches!(old.state.as_str(),"done"|"withdrawn"|"expired") && old.state!=state.state
                     ){return Ok(());}
+                    // This computer did not withdraw the alert: the phone dropped its copy
+                    // when it unpaired, or because another phone had taken it.
+                    let dropped = alert.op == "show" && state.state == "withdrawn" && !previous.as_ref().is_some_and(|old|
+                        matches!(old.state.as_str(),"done"|"withdrawn"|"expired"));
+                    if dropped && prior_authority.is_none() {
+                        // It will not ring there. It waits for a phone that takes it.
+                        tx.execute("INSERT OR IGNORE INTO agent_alert_receipts VALUES(?,?)",params![state.id.as_str(),peer.as_str()])?;
+                        return Ok(());
+                    }
                     // The first valid ACK binds this alert to one phone, across updates/restarts.
                     // Independent phone counters must never share an outcome/sequence domain.
                     tx.execute("INSERT OR IGNORE INTO agent_alert_authority VALUES(?,?)",params![state.id.as_str(),peer.as_str()])?;
@@ -190,7 +211,6 @@ impl Core {
                         if matches!(state.state.as_str(),"withdrawn"|"done"|"expired") {
                             tx.execute("INSERT OR IGNORE INTO agent_alert_receipts VALUES(?,?)",params![state.id.as_str(),peer.as_str()])?;
                         }
-                        tx.commit()?;
                         return Ok(());
                     }
                     if let Some(previous) = previous.filter(|_|prior_authority.is_some()) {
@@ -201,6 +221,10 @@ impl Core {
                             || matches!(previous.state.as_str(), "done" | "withdrawn" | "expired")
                                 && !state.seq.zip(previous.seq).is_some_and(|(new, old)| new > old)
                         { return Ok(()); }
+                    }
+                    if dropped {
+                        // It unpaired without telling this computer, and may ring it again.
+                        return crate::store::return_alert(tx, state.id.as_str());
                     }
                     tx.execute(
                         "INSERT OR IGNORE INTO agent_alert_receipts VALUES(?,?)",
@@ -215,7 +239,6 @@ impl Core {
                         ],
                     )?;
                 }
-                tx.commit()?;
                 Ok(())
             })
             .await
@@ -281,7 +304,12 @@ mod tests {
         )
         .await?;
         let peer = Id::new(crate::random_hex(16))?;
+        pair(&core, &peer).await?;
         Ok((dir, core, peer))
+    }
+    async fn pair(core: &Core, phone: &Id) -> Result<()> {
+        let pin = Hash::new(phone.as_str().repeat(2))?;
+        core.store.pair(phone.clone(), pin).await
     }
     #[tokio::test]
     async fn agent_alert_uses_only_the_matching_project_emoji_unless_explicit() -> Result<()> {
@@ -297,7 +325,7 @@ mod tests {
         core.agent_alert(bad).await?;
         std::fs::write(path, "{")?;
         core.agent_alert(alert(None)).await?;
-        let out = core.outgoing_agent_alerts(peer).await?;
+        let out = core.store.outgoing_agent_alerts(peer).await?;
         assert_eq!(
             out.iter().map(|a| a.emoji.as_deref()).collect::<Vec<_>>(),
             [Some("⚖️"), Some("📅"), None, None]
@@ -317,7 +345,7 @@ mod tests {
         a.desktop = Some(route.clone());
         // IPC cannot add recipients to a computer with desktop routing disabled.
         core.agent_alert(a.clone()).await?;
-        assert!(core.outgoing_agent_alerts(peer).await?[0].desktop.is_none());
+        assert!(core.store.outgoing_agent_alerts(peer).await?[0].desktop.is_none());
         let mut changed = route.clone();
         changed.targets.clear();
         assert_eq!(for_phone(a.clone(), Some(&route)), a);
@@ -342,7 +370,7 @@ mod tests {
             day: None,
             seq: Some(1),
         };
-        core.receive_agent_alert_state(peer.clone(), receipt.clone())
+        core.store.receive_agent_alert_state(peer.clone(), receipt.clone())
             .await?;
         let mut other = alert(Some("mcp:launch:one%3A_10/first"));
         other.thread = first.thread.clone();
@@ -352,7 +380,7 @@ mod tests {
         core.agent_alert(newest.clone()).await?;
 
         // A late receipt must not cancel the pending withdrawal on reconnect.
-        core.receive_agent_alert_state(peer.clone(), receipt)
+        core.store.receive_agent_alert_state(peer.clone(), receipt)
             .await?;
         let paths = core.paths.clone();
         let config = core.config();
@@ -370,7 +398,7 @@ mod tests {
         assert!(core.agent_alert(first.clone()).await.is_err());
         first.op = "withdraw".into();
         assert_eq!(
-            core.outgoing_agent_alerts(peer).await?,
+            core.store.outgoing_agent_alerts(peer).await?,
             vec![first, other, newest]
         );
         core.shutdown_actions().await?;
@@ -383,7 +411,7 @@ mod tests {
         for state in ["done", "calendar"] {
             let old = alert(Some(&format!("import:codex:123/{state}")));
             core.agent_alert(old.clone()).await?;
-            core.receive_agent_alert_state(
+            core.store.receive_agent_alert_state(
                 peer.clone(),
                 AgentAlertState {
                     id: old.id,
@@ -412,7 +440,7 @@ mod tests {
         expired.created = 1;
         expired.expiry = 2;
         core.agent_alert(expired).await?;
-        assert_eq!(core.outgoing_agent_alerts(peer).await?, expected);
+        assert_eq!(core.store.outgoing_agent_alerts(peer).await?, expected);
         core.shutdown_actions().await?;
         Ok(())
     }
@@ -430,10 +458,14 @@ mod tests {
             seq: Some(1),
         };
         core.agent_alert(saved.clone()).await?;
-        core.receive_agent_alert_state(peer.clone(), receipt.clone())
+        core.store.receive_agent_alert_state(peer.clone(), receipt.clone())
             .await?;
         let pending = alert(Some("thread/pending"));
         core.agent_alert(pending.clone()).await?;
+        assert_eq!(
+            core.store.outgoing_agent_alerts(peer.clone()).await?,
+            vec![pending.clone()]
+        );
         // Multiple updates while the phone is offline must still target the event.
         for _ in 0..2 {
             saved.created += 1;
@@ -448,12 +480,12 @@ mod tests {
         let mut withdrawn = pending;
         withdrawn.op = "withdraw".into();
         assert_eq!(
-            core.outgoing_agent_alerts(peer.clone()).await?,
+            core.store.outgoing_agent_alerts(peer.clone()).await?,
             vec![saved.clone(), withdrawn, latest]
         );
         receipt.created = saved.created;
         receipt.seq = Some(2);
-        core.receive_agent_alert_state(peer, receipt).await?;
+        core.store.receive_agent_alert_state(peer, receipt).await?;
         assert_eq!(
             core.agent_alert_status(saved.id).await?["state"],
             "calendar"
@@ -468,10 +500,10 @@ mod tests {
         let a = alert(Some("opaque"));
         core.agent_alert(a.clone()).await?;
         assert_eq!(
-            core.outgoing_agent_alerts(peer.clone()).await?,
+            core.store.outgoing_agent_alerts(peer.clone()).await?,
             vec![a.clone()]
         );
-        core.receive_agent_alert_state(
+        core.store.receive_agent_alert_state(
             peer.clone(),
             AgentAlertState {
                 seq: None,
@@ -483,18 +515,18 @@ mod tests {
             },
         )
         .await?;
-        assert!(core.outgoing_agent_alerts(peer.clone()).await?.is_empty());
+        assert!(core.store.outgoing_agent_alerts(peer.clone()).await?.is_empty());
         let b = alert(Some("opaque"));
         core.agent_alert(b.clone()).await?;
         assert_eq!(
             core.agent_alert_status(a.id.clone()).await?["state"],
             "withdrawn"
         );
-        let out = core.outgoing_agent_alerts(peer.clone()).await?;
+        let out = core.store.outgoing_agent_alerts(peer.clone()).await?;
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].op, "withdraw");
         core.agent_alert_withdraw(b.id.clone()).await?;
-        core.receive_agent_alert_state(
+        core.store.receive_agent_alert_state(
             peer.clone(),
             AgentAlertState {
                 seq: None,
@@ -511,12 +543,12 @@ mod tests {
             "withdrawn"
         );
         assert!(
-            core.outgoing_agent_alerts(peer.clone())
+            core.store.outgoing_agent_alerts(peer.clone())
                 .await?
                 .iter()
                 .any(|a| a.id == b.id)
         );
-        core.receive_agent_alert_state(
+        core.store.receive_agent_alert_state(
             peer.clone(),
             AgentAlertState {
                 seq: None,
@@ -530,6 +562,7 @@ mod tests {
         .await?;
         assert!(
             !core
+                .store
                 .outgoing_agent_alerts(peer)
                 .await?
                 .iter()
@@ -548,9 +581,11 @@ mod tests {
         assert!(core.agent_alert(old).await.is_err());
         let c = alert(None);
         core.agent_alert(c.clone()).await?;
+        let other = Id::new("cc".repeat(16))?;
+        pair(&core, &other).await?;
         for outcome in ["done", "ringing"] {
-            core.receive_agent_alert_state(
-                Id::new("cc".repeat(16))?,
+            core.store.receive_agent_alert_state(
+                other.clone(),
                 AgentAlertState {
                 seq: None,
                     id: c.id.clone(),
@@ -567,8 +602,8 @@ mod tests {
             );
         }
         core.agent_alert_withdraw(c.id.clone()).await?;
-        core.receive_agent_alert_state(
-            Id::new("cc".repeat(16))?,
+        core.store.receive_agent_alert_state(
+            other,
             AgentAlertState {
                 seq: None,
                 id: c.id.clone(),
@@ -592,62 +627,63 @@ mod tests {
         // Offline Done for A is not an ACK for B; the phone retains Done but
         // acknowledges B using its highest durably observed revision.
         let mut receipt=AgentAlertState {id:a.id.clone(),created:a.created,seq:Some(2),state:"done".into(),until:None,day:None};
-        core.receive_agent_alert_state(peer.clone(),receipt.clone()).await?;
-        assert_eq!(core.outgoing_agent_alerts(peer.clone()).await?.len(),1);
+        core.store.receive_agent_alert_state(peer.clone(),receipt.clone()).await?;
+        assert_eq!(core.store.outgoing_agent_alerts(peer.clone()).await?.len(),1);
         receipt.created=update.created;receipt.seq=Some(3);
-        core.receive_agent_alert_state(peer.clone(),receipt.clone()).await?;
-        assert!(core.outgoing_agent_alerts(peer.clone()).await?.is_empty());
+        core.store.receive_agent_alert_state(peer.clone(),receipt.clone()).await?;
+        assert!(core.store.outgoing_agent_alerts(peer.clone()).await?.is_empty());
         assert_eq!(core.agent_alert_wait(a.id.clone(),0).await?["state"],"done");
         // Delayed state cannot overwrite Done, but explicit newer phone Undo can.
         let mut stale=receipt.clone();stale.seq=Some(2);stale.state="ringing".into();
-        core.receive_agent_alert_state(peer.clone(),stale.clone()).await?;
+        core.store.receive_agent_alert_state(peer.clone(),stale.clone()).await?;
         assert_eq!(core.agent_alert_status(a.id.clone()).await?["state"],"done");
-        stale.seq=Some(4);core.receive_agent_alert_state(peer.clone(),stale).await?;
+        stale.seq=Some(4);core.store.receive_agent_alert_state(peer.clone(),stale).await?;
         assert_eq!(core.agent_alert_status(a.id.clone()).await?["state"],"ringing");
         core.agent_alert_withdraw(a.id.clone()).await?;
-        receipt.seq=Some(5);core.receive_agent_alert_state(peer.clone(),receipt).await?;
-        assert!(core.outgoing_agent_alerts(peer.clone()).await?.is_empty());
+        receipt.seq=Some(5);core.store.receive_agent_alert_state(peer.clone(),receipt).await?;
+        assert!(core.store.outgoing_agent_alerts(peer.clone()).await?.is_empty());
         assert_eq!(core.agent_alert_status(a.id).await?["state"],"done");
         core.shutdown_actions().await?;Ok(())
     }
     #[tokio::test]
     async fn agent_alert_first_phone_authority_survives_other_counters_and_restart() -> Result<()> {
         let (_dir,core,owner)=fixture().await?;
-        let other=Id::new("bb".repeat(16))?;let a=alert(None);
+        let other=Id::new("bb".repeat(16))?;pair(&core,&other).await?;let a=alert(None);
         let state=|name:&str,seq|AgentAlertState{id:a.id.clone(),created:a.created,seq:Some(seq),state:name.into(),until:None,day:None};
         core.agent_alert(a.clone()).await?;
-        core.receive_agent_alert_state(owner.clone(),state("ringing",2)).await?;
-        core.receive_agent_alert_state(other.clone(),state("ringing",100)).await?;
+        core.store.receive_agent_alert_state(owner.clone(),state("ringing",2)).await?;
+        core.store.receive_agent_alert_state(other.clone(),state("ringing",100)).await?;
         assert_eq!(core.agent_alert_status(a.id.clone()).await?["seq"],2);
-        let secondary=core.outgoing_agent_alerts(other.clone()).await?;
+        let secondary=core.store.outgoing_agent_alerts(other.clone()).await?;
         assert_eq!(secondary.len(),1);assert_eq!(secondary[0].op,"withdraw");
-        core.receive_agent_alert_state(owner.clone(),state("done",3)).await?;
-        core.receive_agent_alert_state(other.clone(),state("ringing",1000)).await?;
+        core.store.receive_agent_alert_state(owner.clone(),state("done",3)).await?;
+        core.store.receive_agent_alert_state(other.clone(),state("ringing",1000)).await?;
         assert_eq!(core.agent_alert_status(a.id.clone()).await?["state"],"done");
         // Equal counters on another phone still ACK its withdrawal, not shared state.
-        core.receive_agent_alert_state(other.clone(),state("withdrawn",3)).await?;
-        assert!(core.outgoing_agent_alerts(other.clone()).await?.is_empty());
-        core.receive_agent_alert_state(owner.clone(),state("ringing",4)).await?;
+        core.store.receive_agent_alert_state(other.clone(),state("withdrawn",3)).await?;
+        assert!(core.store.outgoing_agent_alerts(other.clone()).await?.is_empty());
+        core.store.receive_agent_alert_state(owner.clone(),state("ringing",4)).await?;
         assert_eq!(core.agent_alert_status(a.id.clone()).await?["state"],"ringing");
-        core.receive_agent_alert_state(owner.clone(),state("done",5)).await?;
+        core.store.receive_agent_alert_state(owner.clone(),state("done",5)).await?;
         let paths=core.paths.clone();let config=core.config();core.shutdown_actions().await?;drop(core);
         let core=Core::new(paths,config,Arc::new(Silent)).await?;
-        core.receive_agent_alert_state(other,state("ringing",10_000)).await?;
+        core.store.receive_agent_alert_state(other,state("ringing",10_000)).await?;
         assert_eq!(core.agent_alert_status(a.id.clone()).await?["state"],"done");
-        core.receive_agent_alert_state(owner,state("ringing",6)).await?;
+        core.store.receive_agent_alert_state(owner,state("ringing",6)).await?;
         assert_eq!(core.agent_alert_status(a.id.clone()).await?["state"],"ringing");
         let legacy=alert(None);core.agent_alert(legacy.clone()).await?;
         let old=AgentAlertState{id:legacy.id.clone(),created:legacy.created,seq:Some(5),state:"done".into(),until:None,day:None};
         let raw=serde_json::to_string(&old)?;let legacy_id=legacy.id.clone();
         core.store.call(move |db|{db.execute("UPDATE agent_alerts SET state='done',result=? WHERE id=?",params![raw,legacy_id.as_str()])?;Ok(())}).await?;
         let mut unrelated=old.clone();unrelated.state="ringing".into();unrelated.seq=Some(99);
-        core.receive_agent_alert_state(Id::new("dd".repeat(16))?,unrelated).await?;
+        let stranger=Id::new("dd".repeat(16))?;pair(&core,&stranger).await?;
+        core.store.receive_agent_alert_state(stranger,unrelated).await?;
         assert_eq!(core.agent_alert_status(legacy.id.clone()).await?["state"],"done");
         // A same-outcome receipt establishes the new counter domain, even if equal.
-        let legacy_owner=Id::new("ee".repeat(16))?;
-        core.receive_agent_alert_state(legacy_owner.clone(),old.clone()).await?;
+        let legacy_owner=Id::new("ee".repeat(16))?;pair(&core,&legacy_owner).await?;
+        core.store.receive_agent_alert_state(legacy_owner.clone(),old.clone()).await?;
         let mut undo=old;undo.state="ringing".into();undo.seq=Some(6);
-        core.receive_agent_alert_state(legacy_owner,undo).await?;
+        core.store.receive_agent_alert_state(legacy_owner,undo).await?;
         assert_eq!(core.agent_alert_status(legacy.id).await?["state"],"ringing");
         core.shutdown_actions().await?;Ok(())
     }
@@ -655,13 +691,284 @@ mod tests {
     async fn agent_alert_repeated_acknowledged_withdrawal_keeps_receipt() -> Result<()> {
         let (_dir,core,peer)=fixture().await?;let a=alert(None);
         core.agent_alert(a.clone()).await?;core.agent_alert_withdraw(a.id.clone()).await?;
-        core.receive_agent_alert_state(peer.clone(),AgentAlertState{id:a.id.clone(),created:a.created,seq:Some(2),state:"withdrawn".into(),until:None,day:None}).await?;
+        core.store.receive_agent_alert_state(peer.clone(),AgentAlertState{id:a.id.clone(),created:a.created,seq:Some(2),state:"withdrawn".into(),until:None,day:None}).await?;
         for _ in 0..3 {
             core.agent_alert_withdraw(a.id.clone()).await?;
-            assert!(core.outgoing_agent_alerts(peer.clone()).await?.is_empty());
+            assert!(core.store.outgoing_agent_alerts(peer.clone()).await?.is_empty());
             assert_eq!(core.agent_alert_status(a.id.clone()).await?["seq"],2);
         }
         core.shutdown_actions().await?;Ok(())
+    }
+    fn named(line: &str) -> AgentAlert {
+        let mut alert = alert(None);
+        alert.line1 = line.into();
+        alert
+    }
+    async fn restart(core: Arc<Core>) -> Result<Arc<Core>> {
+        let (paths, config) = (core.paths.clone(), core.config());
+        core.shutdown_actions().await?;
+        drop(core);
+        Core::new(paths, config, Arc::new(Silent)).await
+    }
+    /// The app's side of ALERT and ALERT_STATE: it answers every alert and repeats on every
+    /// connection the states it keeps. The older app never rings again a copy it withdrew.
+    /// The current one does when it is offered again, or when it pairs again.
+    struct FakePhone {
+        id: Id,
+        older: bool,
+        unpaired: bool,
+        kept: std::collections::BTreeMap<String, AgentAlertState>,
+    }
+    impl FakePhone {
+        async fn pair(core: &Core, n: u8, older: bool) -> Result<Self> {
+            let id = Id::from_bytes([n; 16]);
+            let phone = Self { id, older, unpaired: false, kept: Default::default() };
+            phone.pair_again(core).await?;
+            Ok(phone)
+        }
+        async fn pair_again(&self, core: &Core) -> Result<()> {
+            pair(core, &self.id).await
+        }
+        async fn unpair(&self, core: &Core) -> Result<()> {
+            core.store.unpair_then(self.id.clone(), |_| {}).await
+        }
+        async fn repeat(&mut self, session: &Store) -> Result<()> {
+            if std::mem::take(&mut self.unpaired) && !self.older {
+                self.change_all("ringing");
+            }
+            for state in self.kept.values() {
+                self.report(session, state).await?;
+            }
+            Ok(())
+        }
+        async fn report(&self, session: &Store, state: &AgentAlertState) -> Result<()> {
+            let state = state.clone();
+            session.receive_agent_alert_state(self.id.clone(), state).await
+        }
+        /// Everything offered arrives, but the answers stay in the phone.
+        async fn receive(&mut self, session: &Store) -> Result<Vec<AgentAlert>> {
+            let offered = session.outgoing_agent_alerts(self.id.clone()).await?;
+            for alert in &offered {
+                let kept = self.kept.entry(alert.id.to_string());
+                let kept = kept.or_insert_with(|| state(alert, "ringing", 0));
+                kept.created = alert.created;
+                kept.seq = kept.seq.map(|n| n + 1);
+                if alert.op == "withdraw" {
+                    kept.state = "withdrawn".into();
+                } else if !self.older && kept.state == "withdrawn" {
+                    kept.state = "ringing".into();
+                }
+            }
+            Ok(offered)
+        }
+        async fn connect(&mut self, core: &Core) -> Result<Vec<String>> {
+            self.repeat(&core.store).await?;
+            let offered = self.receive(&core.store).await?;
+            for alert in &offered {
+                self.report(&core.store, &self.kept[alert.id.as_str()]).await?;
+            }
+            Ok(names(&offered))
+        }
+        /// The app withdraws its copies when it unpairs, even without a connection.
+        fn unpair_offline(&mut self) {
+            self.unpaired = true;
+            self.change_all("withdrawn");
+        }
+        fn change_all(&mut self, state: &str) {
+            for kept in self.kept.values_mut() {
+                (kept.state, kept.seq) = (state.into(), kept.seq.map(|n| n + 1));
+            }
+        }
+    }
+    fn names(alerts: &[AgentAlert]) -> Vec<String> {
+        alerts.iter().map(|a| format!("{} {}", a.op, a.line1)).collect()
+    }
+    fn state(alert: &AgentAlert, state: &str, seq: u64) -> AgentAlertState {
+        AgentAlertState {
+            id: alert.id.clone(),
+            created: alert.created,
+            seq: Some(seq),
+            state: state.into(),
+            until: None,
+            day: (state == "calendar").then(|| "2026-12-17".into()),
+        }
+    }
+    #[tokio::test]
+    async fn agent_alert_waits_for_the_next_phone_when_its_owner_is_unpaired() -> Result<()> {
+        let (_dir, core, _) = fixture().await?;
+        let mut old = FakePhone::pair(&core, 1, true).await?;
+        let mut pending = named("pending");
+        core.agent_alert(pending.clone()).await?;
+        for outcome in ["done", "calendar", "withdrawn"] {
+            let closed = named(outcome);
+            core.agent_alert(closed.clone()).await?;
+            old.connect(&core).await?;
+            if outcome == "withdrawn" {
+                // The old phone goes away without acknowledging this one.
+                core.agent_alert_withdraw(closed.id).await?;
+                continue;
+            }
+            let chosen = state(&closed, outcome, 2);
+            old.report(&core.store, &chosen).await?;
+            old.kept.insert(closed.id.to_string(), chosen);
+        }
+        old.unpair(&core).await?;
+        let mut new = FakePhone::pair(&core, 2, true).await?;
+        assert_eq!(new.connect(&core).await?, ["show pending"]);
+        pending.created += 1000;
+        core.agent_alert(pending.clone()).await?;
+        assert_eq!(new.connect(&core).await?, ["show pending"]);
+        // If the old phone returns, it must still drop what it keeps ringing.
+        old.pair_again(&core).await?;
+        let core = restart(core).await?;
+        let dropped = ["withdraw pending", "withdraw withdrawn"];
+        assert_eq!(old.connect(&core).await?, dropped);
+        assert!(new.connect(&core).await?.is_empty());
+        let status = core.agent_alert_status(pending.id).await?;
+        assert_eq!(status["state"], "ringing");
+        core.shutdown_actions().await
+    }
+    #[tokio::test]
+    async fn agent_alert_state_from_before_unpairing_does_not_keep_the_alert() -> Result<()> {
+        let (_dir, core, _) = fixture().await?;
+        let mut old = FakePhone::pair(&core, 1, false).await?;
+        let pending = named("pending");
+        core.agent_alert(pending.clone()).await?;
+        let session = core.store.with_current_pairing();
+        old.receive(&session).await?;
+        old.unpair(&core).await?;
+        // This one was waiting for the database while the phone was removed.
+        old.repeat(&session).await?;
+        assert!(old.receive(&session).await?.is_empty());
+        let mut new = FakePhone::pair(&core, 2, false).await?;
+        assert_eq!(new.connect(&core).await?, ["show pending"]);
+        new.unpair(&core).await?;
+        old.pair_again(&core).await?;
+        old.repeat(&session).await?;
+        let status = core.agent_alert_status(pending.id).await?;
+        assert_eq!(status["state"], "queued");
+        core.shutdown_actions().await
+    }
+    #[tokio::test]
+    async fn agent_alert_state_returns_when_the_same_phone_pairs_again() -> Result<()> {
+        let (_dir, core, _) = fixture().await?;
+        let mut phone = FakePhone::pair(&core, 1, true).await?;
+        let (kept, dropped) = (named("kept"), named("dropped"));
+        core.agent_alert(kept.clone()).await?;
+        core.agent_alert(dropped.clone()).await?;
+        assert_eq!(phone.connect(&core).await?.len(), 2);
+        core.agent_alert_withdraw(dropped.id).await?;
+        phone.pair_again(&core).await?;
+        let core = restart(core).await?;
+        let status = core.agent_alert_status(kept.id.clone()).await?;
+        assert_eq!(status["state"], "queued");
+        let offered = ["show kept", "withdraw dropped"];
+        assert_eq!(phone.connect(&core).await?, offered);
+        let status = core.agent_alert_status(kept.id).await?;
+        assert_eq!(status["state"], "ringing");
+        assert!(phone.connect(&core).await?.is_empty());
+        core.shutdown_actions().await
+    }
+    #[tokio::test]
+    async fn agent_alert_stays_pending_after_the_app_unpairs_and_pairs() -> Result<()> {
+        for (older, offline) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (_dir, core, _) = fixture().await?;
+            let mut phone = FakePhone::pair(&core, 1, older).await?;
+            let pending = named("pending");
+            core.agent_alert(pending.clone()).await?;
+            phone.connect(&core).await?;
+            phone.unpair_offline();
+            if !offline {
+                phone.pair_again(&core).await?;
+            }
+            // An offer sent before the phone repeats its states may be lost with the link.
+            // A computer that never knew has nothing to offer: it thinks the phone has it.
+            let lost = core.store.outgoing_agent_alerts(phone.id.clone()).await?;
+            assert_eq!(lost.is_empty(), offline);
+            phone.repeat(&core.store).await?;
+            let rings = offline && !older;
+            let status = core.agent_alert_status(pending.id.clone()).await?;
+            let expected = if rings { "ringing" } else { "queued" };
+            assert_eq!(status["state"], expected, "older={older} offline={offline}");
+            assert_eq!(phone.connect(&core).await?.is_empty(), rings);
+            // The older app answers that it will not ring there, and is not asked again.
+            let status = core.agent_alert_status(pending.id).await?;
+            let expected = if older { "queued" } else { "ringing" };
+            assert_eq!(status["state"], expected, "offline={offline}");
+            assert!(phone.connect(&core).await?.is_empty());
+            core.shutdown_actions().await?;
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn agent_alert_returns_to_a_second_phone_that_dropped_its_copy() -> Result<()> {
+        let answers = ["before", "late", "never"];
+        for (older, answer) in answers.iter().flat_map(|a| [(false, *a), (true, *a)]) {
+            let (_dir, core, _) = fixture().await?;
+            let mut owner = FakePhone::pair(&core, 1, false).await?;
+            let mut other = FakePhone::pair(&core, 2, older).await?;
+            let mut pending = named("pending");
+            core.agent_alert(pending.clone()).await?;
+            // Both phones ring. The first answer makes the other drop its copy.
+            other.receive(&core.store).await?;
+            owner.connect(&core).await?;
+            assert_eq!(names(&other.receive(&core.store).await?), ["withdraw pending"]);
+            let dropped = other.kept[pending.id.as_str()].clone();
+            if answer == "before" {
+                other.report(&core.store, &dropped).await?;
+            }
+            owner.unpair(&core).await?;
+            if answer == "late" {
+                other.report(&core.store, &dropped).await?;
+            }
+            let core = restart(core).await?;
+            if !older {
+                assert_eq!(other.connect(&core).await?, ["show pending"]);
+                let status = core.agent_alert_status(pending.id).await?;
+                assert_eq!(status["state"], "ringing", "answer={answer}");
+                core.shutdown_actions().await?;
+                continue;
+            }
+            // An app that cannot ring it again leaves it to the next phone.
+            for _ in 0..2 {
+                other.connect(&core).await?;
+                assert!(other.connect(&core).await?.is_empty());
+                let status = core.agent_alert_status(pending.id.clone()).await?;
+                assert_eq!(status["state"], "queued", "answer={answer}");
+                pending.created += 1000;
+                core.agent_alert(pending.clone()).await?;
+            }
+            let mut next = FakePhone::pair(&core, 3, true).await?;
+            assert_eq!(next.connect(&core).await?, ["show pending"]);
+            let status = core.agent_alert_status(pending.id).await?;
+            assert_eq!(status["state"], "ringing");
+            core.shutdown_actions().await?;
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn agent_alert_withdrawal_reaches_only_phones_that_have_the_alert() -> Result<()> {
+        let (_dir, core, _) = fixture().await?;
+        let mut old = FakePhone::pair(&core, 1, true).await?;
+        let (answered, unanswered) = (named("answered"), named("unanswered"));
+        core.agent_alert(answered.clone()).await?;
+        old.connect(&core).await?;
+        core.agent_alert(unanswered.clone()).await?;
+        old.receive(&core.store).await?;
+        // A database from an older version does not know who was offered what.
+        let older = "DROP TABLE agent_alert_offers";
+        core.store
+            .call(move |db| Ok(db.execute_batch(older)?))
+            .await?;
+        let core = restart(core).await?;
+        core.agent_alert_withdraw(answered.id).await?;
+        core.agent_alert_withdraw(unanswered.id).await?;
+        let mut new = FakePhone::pair(&core, 2, true).await?;
+        assert!(new.connect(&core).await?.is_empty());
+        let dropped = ["withdraw answered", "withdraw unanswered"];
+        assert_eq!(old.connect(&core).await?, dropped);
+        assert!(old.connect(&core).await?.is_empty());
+        core.shutdown_actions().await
     }
     #[tokio::test]
     async fn agent_alert_outcome_wait_and_persistence() -> Result<()> {
@@ -672,7 +979,7 @@ mod tests {
             core.agent_alert_wait(a.id.clone(), 0).await?["status"],
             "timeout"
         );
-        core.receive_agent_alert_state(
+        core.store.receive_agent_alert_state(
             peer,
             AgentAlertState {
                 seq: None,

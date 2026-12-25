@@ -48,6 +48,32 @@ pub(crate) fn safe_basename(name: &str, max: usize) -> String {
     )
 }
 
+/// Replace the characters that hide or reorder the rest of a displayed name:
+/// controls and text-direction marks, embeddings, overrides and isolates.
+#[cfg(unix)]
+fn visible(name: &str) -> String {
+    let direction = |c| {
+        matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    name.replace(|c: char| c.is_control() || direction(c), "_")
+}
+
+/// Name for an entry inside a received folder. Dots and spaces stay as sent,
+/// so a project keeps its dotfiles.
+pub(crate) fn entry_name(name: &str, max: usize) -> String {
+    #[cfg(windows)]
+    {
+        windows_names::map(name, max)
+    }
+    #[cfg(unix)]
+    {
+        safe_basename(&visible(name), max)
+    }
+}
+
+/// Name for a received file or for the root of a received folder. On Unix it
+/// also loses surrounding whitespace and leading dots, which would hide it.
 pub(crate) fn local_name(name: &str, max: usize) -> String {
     #[cfg(windows)]
     {
@@ -55,7 +81,24 @@ pub(crate) fn local_name(name: &str, max: usize) -> String {
     }
     #[cfg(unix)]
     {
-        safe_basename(name, max)
+        let name = visible(name);
+        let name = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+        let name = safe_basename(name.trim_end(), max);
+        // Truncating a name without an extension can expose a space.
+        match name.trim_end() {
+            "" => "file".into(),
+            name => name.into(),
+        }
+    }
+}
+
+/// Every stage maps its destination, because partials kept by earlier versions
+/// bring one with older rules. The cache prefix marks disposable entries: keep it.
+fn destination_name(name: &str) -> String {
+    if name.starts_with(CACHE_PREFIX) {
+        entry_name(name, NAME_MAX)
+    } else {
+        local_name(name, NAME_MAX)
     }
 }
 
@@ -228,8 +271,7 @@ impl Stage {
         destination: String,
         size: u64,
     ) -> Result<Self> {
-        #[cfg(windows)]
-        let destination = local_name(&destination, NAME_MAX);
+        let destination = destination_name(&destination);
         #[cfg(windows)]
         fs::validate_name(std::ffi::OsStr::new(&destination))?;
         ensure!(
@@ -264,7 +306,7 @@ impl Stage {
             directory,
             file,
             name,
-            destination,
+            destination: destination_name(&destination),
             placed_name: Mutex::new(None),
             tree: Mutex::new(None),
             retained: AtomicBool::new(true),
@@ -362,7 +404,7 @@ impl Stage {
                     safe_basename(basename, NAME_MAX - namespace.len() - prefix.len())
                 )
             };
-            let candidate = local_name(&candidate, NAME_MAX);
+            let candidate = destination_name(&candidate);
             let rename = || {
                 fs::rename(
                     &self.0.directory.file,
@@ -618,6 +660,7 @@ mod tests {
             ("photo.jpg", "photo (2).jpg", "photo (3).jpg"),
             ("README", "README (2)", "README (3)"),
             ("archive.tar.gz", "archive.tar (2).gz", "archive.tar (3).gz"),
+            #[cfg(windows)]
             (".hidden", ".hidden (2)", ".hidden (3)"),
             ("café-写真.png", "café-写真 (2).png", "café-写真 (3).png"),
         ] {
@@ -766,6 +809,76 @@ mod tests {
             stage.place()?;
             assert_eq!(stage.destination_path()?, dir.path().join(name));
             assert_eq!(std::fs::read(stage.destination_path()?)?, b"unchanged");
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn received_names_are_visible_and_folder_entries_keep_their_dots() {
+        for (wire, saved, entry) in [
+            ("photo.jpg", "photo.jpg", "photo.jpg"),
+            (".tar.gz", "tar.gz", ".tar.gz"),
+            // Same example as the Android receiver.
+            (
+                "..photo\n\u{202e}name.png",
+                "photo__name.png",
+                "..photo__name.png",
+            ),
+            (" ... ", "file", " ... "),
+            (". .report.pdf\t", "report.pdf_", ". .report.pdf_"),
+            (" report .pdf ", "report .pdf", " report .pdf "),
+            ("a\0\u{1f}\u{7f}\u{9f}b", "a____b", "a____b"),
+            (
+                "\u{61c}\u{200e}\u{200f}\u{202a}\u{2066}\u{2069}",
+                "______",
+                "______",
+            ),
+            ("notes.", "notes.", "notes."),
+            (
+                "👩\u{200d}💻 写真.png",
+                "👩\u{200d}💻 写真.png",
+                "👩\u{200d}💻 写真.png",
+            ),
+        ] {
+            assert_eq!(local_name(wire, NAME_MAX), saved, "{wire:?}");
+            assert_eq!(local_name(saved, NAME_MAX), saved, "{wire:?}");
+            assert_eq!(entry_name(wire, NAME_MAX), entry, "{wire:?}");
+            assert!(cache_basename(wire).starts_with(CACHE_PREFIX));
+            assert!(cache_basename(wire).ends_with(&format!("-{saved}")));
+        }
+        let long = format!(".{} {}", "a".repeat(199), "b".repeat(50));
+        assert_eq!(local_name(&long, 200), "a".repeat(199));
+        let long = local_name(&format!(".{}.jpeg", "é".repeat(200)), NAME_MAX);
+        assert!(long.len() <= NAME_MAX && long.ends_with("é.jpeg"));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn stages_from_earlier_versions_are_placed_and_numbered_with_visible_names() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = Folder::open(dir.path(), false)?;
+        let cache = format!("{CACHE_PREFIX}{}-", "0".repeat(32));
+        for (stored, first, second) in [
+            (".notes\u{202e}.txt", "notes_.txt", "notes_ (2).txt"),
+            (" ", "file", "file (2)"),
+            (
+                &format!("{cache}\u{202e}x.png"),
+                &format!("{cache}_x.png"),
+                &format!("{cache}_x (2).png"),
+            ),
+        ] {
+            for expected in [first, second] {
+                let created = named_stage(&folder, "partial", b"received")?.0;
+                let stage = Stage::reopen(
+                    created.folder.clone(),
+                    created.directory.clone(),
+                    created.file.try_clone()?,
+                    created.name.clone(),
+                    stored.into(),
+                );
+                stage.place()?;
+                assert_eq!(stage.destination_path()?.file_name().unwrap(), expected);
+                assert_eq!(std::fs::read(dir.path().join(expected))?, b"received");
+            }
         }
         Ok(())
     }

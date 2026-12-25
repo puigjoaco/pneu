@@ -844,7 +844,7 @@ impl Tree {
         };
         // Create each real entry once, freezing its mapping and identity.
         // The catalogue persists the complete map before checkpointing bytes.
-        let (paths, identities) = mapping(&root, &manifest, &crate::storage::local_name, &|| {
+        let (paths, identities) = mapping(&root, &manifest, &crate::storage::entry_name, &|| {
             ensure!(
                 !stage.0.cancelled.load(std::sync::atomic::Ordering::SeqCst),
                 "folder cancelled"
@@ -1197,15 +1197,15 @@ pub(crate) fn failure(error: &(dyn std::error::Error + 'static)) -> Option<NackC
 /// Keep published user folders out of every disposable/control namespace,
 /// including the pre-resume staging names still reconciled on startup.
 pub(crate) fn root_name(name: &str) -> String {
-    let name = crate::storage::local_name(name, 255);
-    let lower = name.to_ascii_lowercase();
+    let entry = crate::storage::entry_name(name, 255);
+    let lower = entry.to_ascii_lowercase();
     if lower == crate::storage::STAGING_DIR
         || lower.starts_with(crate::storage::CACHE_PREFIX)
         || lower.starts_with(".pneu-stage-")
     {
-        format!("_{}", crate::storage::local_name(&name, 254))
+        format!("_{}", crate::storage::entry_name(&entry, 254))
     } else {
-        name
+        crate::storage::local_name(name, 255)
     }
 }
 pub(crate) fn items(count: u64) -> String {

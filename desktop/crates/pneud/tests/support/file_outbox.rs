@@ -744,9 +744,6 @@ async fn outbox_text_lane_and_receipts_do_not_wait_for_file_ack() -> Result<()> 
 #[tokio::test]
 async fn outbox_transient_disconnect_recovery_retries_and_reconnect_replays() -> Result<()> {
     let h = Harness::new().await?;
-    h.core
-        .set_setting("queue_offline".into(), true.into())
-        .await?;
     let phone = h.phone("phone")?;
     let mut link = receiver(&h, &phone).await?;
     let reply = h.core.send_files(vec![source(&h)?], target(&phone)).await?;
@@ -771,6 +768,104 @@ async fn outbox_transient_disconnect_recovery_retries_and_reconnect_replays() ->
     })
     .await?;
     drop(link);
+    h.stop().await
+}
+/// A current phone, which keeps what it received and asks only for the rest.
+async fn resuming_phone(h: &Harness, phone: &Phone) -> Result<PhoneTls> {
+    let mut tls = raw_connect(h, phone).await?;
+    let hello = Hello {
+        version: 1,
+        device_id: phone.identity.device_id.clone(),
+        name: "Resuming phone".into(),
+        capabilities: ["mesh", "files", "file_resume_v1"].map(Into::into).to_vec(),
+        role: Some(DeviceRole::Phone),
+        addresses: None,
+        paused: None,
+        setup: None,
+        sms_activated: None,
+    };
+    write_frame(&mut tls, &Message::Hello(hello)).await?;
+    anyhow::ensure!(matches!(wire_reply(&mut tls).await?, Message::Hello(_)));
+    let Message::PeerSettings(settings) = wire_reply(&mut tls).await? else {
+        anyhow::bail!("expected settings");
+    };
+    ack(&mut tls, settings.transfer_id.clone()).await?;
+    let settings = PeerSettings {
+        transfer_id: Id::from_bytes(rand::random()),
+        ..settings
+    };
+    write_frame(&mut tls, &Message::PeerSettings(settings)).await?;
+    anyhow::ensure!(matches!(wire_reply(&mut tls).await?, Message::Ack(_)));
+    Ok(tls)
+}
+#[tokio::test]
+async fn outbox_file_cut_half_way_continues_by_itself_when_the_phone_returns() -> Result<()> {
+    let mut h = Harness::new().await?;
+    assert!(!h.core.config().queue_offline, "default settings");
+    let phone = h.phone("phone")?;
+    h.pair(&phone).await?.close().await?;
+    let bytes: Vec<u8> = (0..4 * CHUNK_SIZE + 7).map(|i| (i % 251) as u8).collect();
+    let path = h.dir.path().join("cut.bin");
+    std::fs::write(&path, &bytes)?;
+    let (mut received, mut transfer) = (Vec::new(), None);
+    // The connection is lost twice, the second time with the whole daemon.
+    // Nobody touches Retry.
+    for chunks in [2, 1, usize::MAX] {
+        let mut tls = resuming_phone(&h, &phone).await?;
+        if transfer.is_none() {
+            h.core
+                .send_files(vec![path.clone()], target(&phone))
+                .await?;
+        }
+        let begin = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut tls)).await;
+        let Some(Message::FileBegin(begin)) = begin.context("file offered again")?? else {
+            anyhow::bail!("expected FILE_BEGIN");
+        };
+        assert_eq!(
+            transfer.get_or_insert(begin.transfer_id.clone()),
+            &begin.transfer_id
+        );
+        let ready = FileReady {
+            transfer_id: begin.transfer_id,
+            offset: received.len() as u64,
+        };
+        write_frame(&mut tls, &Message::FileReady(ready)).await?;
+        for _ in 0..chunks {
+            match wire_reply(&mut tls).await? {
+                Message::FileChunk(chunk) => {
+                    assert_eq!(chunk.offset, received.len() as u64);
+                    received.extend(chunk.data);
+                }
+                Message::FileEnd(end) => {
+                    ack(&mut tls, end.transfer_id).await?;
+                    break;
+                }
+                other => anyhow::bail!("unexpected file frame {other:?}"),
+            }
+        }
+        if chunks == 2 {
+            drop(tls);
+            until(|| h.core.connected_devices().is_empty()).await?;
+        } else if chunks == 1 {
+            let (paths, config) = (h.core.paths.clone(), h.core.config());
+            h.core.request_shutdown();
+            h.task.await??;
+            drop(h.core);
+            let core = Core::new(paths, config, h.actions.clone()).await?;
+            let listener = TcpListener::from_std(h.listener.try_clone()?)?;
+            let task = tokio::spawn(core.clone().serve(listener, false));
+            h = Harness { core, task, ..h };
+        }
+        until(|| h.core.ui_snapshot().transfers[0].state != "sending").await?;
+        let row = h.core.ui_snapshot().transfers.remove(0);
+        let expected = if chunks > 2 {
+            ("sent", None)
+        } else {
+            ("waiting_for_device", Some("Connection lost"))
+        };
+        assert_eq!((row.state.as_str(), row.error.as_deref()), expected);
+    }
+    assert!(received == bytes);
     h.stop().await
 }
 #[tokio::test]

@@ -322,7 +322,7 @@ async fn connect_alert_with_desktop(h:&Harness,phone:&Phone,desktop:bool)->Resul
     let mut tls=raw_connect(h,phone).await?;
     let mut capabilities=vec!["mesh".into(),CAP_ALERT.into(),CAP_RING.into()];
     if desktop {capabilities.push(CAP_DESKTOP_ALERT.into());}
-    write_frame(&mut tls,&Message::Hello(Hello{version:1,device_id:phone.identity.device_id.clone(),name:"Alert phone".into(),capabilities,role:Some(DeviceRole::Phone),addresses:None,paused:Some(false),setup:None,sms_activated:None})).await?;
+    write_frame(&mut tls,&Message::Hello(Hello{version:1,device_id:phone.identity.device_id.clone(),name:"Pneu simulator".into(),capabilities,role:Some(DeviceRole::Phone),addresses:None,paused:Some(false),setup:None,sms_activated:None})).await?;
     assert!(matches!(read_frame(&mut tls).await?,Some(Message::Hello(_))));
     until(||h.core.connected_devices().contains(&phone.identity.device_id)).await?;
     Ok(tls)
@@ -412,4 +412,135 @@ async fn agent_alert_large_backlog_keeps_receipts_and_ring_responsive()->Result<
         disconnect(&h,&phone,tls).await?;Ok(())
     }.await;
     stop.send_replace(true);server.await??;h.stop().await?;result
+}
+
+/// Answers the next alert like the app, where a withdrawn copy never rings again.
+async fn answer_alert(
+    tls: &mut PhoneTls,
+    withdrawn: &mut std::collections::HashSet<Id>,
+) -> Result<AgentAlert> {
+    let Message::Alert(alert) = next(tls).await? else {
+        anyhow::bail!("expected ALERT");
+    };
+    if alert.op == "withdraw" {
+        withdrawn.insert(alert.id.clone());
+    }
+    let rings = !withdrawn.contains(&alert.id);
+    write_frame(
+        tls,
+        &Message::AlertState(AgentAlertState {
+            seq: None,
+            id: alert.id.clone(),
+            created: alert.created,
+            state: if rings { "snoozed" } else { "withdrawn" }.into(),
+            until: rings.then_some(alert.created + 300_000),
+            day: None,
+        }),
+    )
+    .await?;
+    Ok(alert)
+}
+#[tokio::test]
+async fn agent_alert_rings_on_the_reinstalled_phone_that_replaces_its_owner() -> Result<()> {
+    let h = Harness::new().await?;
+    let (old, new) = (h.phone("before")?, h.phone("reinstalled")?);
+    drop(h.pair(&old).await?);
+    until(|| h.core.connected_devices().is_empty()).await?;
+    let (listener, _owner) = ipc::bind(&h.core.paths.socket)?;
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let server = tokio::spawn(ipc::serve(h.core.clone(), listener, rx));
+    let send = |alert: &AgentAlert| {
+        let alert = alert.clone();
+        let command = Command::AgentAlert {
+            alert,
+            wait_secs: 0,
+        };
+        ipc::request(&h.core.paths.socket, command)
+    };
+    let now = pneud::now_ms();
+    let mut pending = AgentAlert {
+        desktop: None,
+        id: Id::new("aa".repeat(16))?,
+        op: "show".into(),
+        project: "Demo".into(),
+        line1: "Still pending".into(),
+        line2: None,
+        emoji: None,
+        thread: None,
+        thread_ref: None,
+        suggest: None,
+        due: None,
+        created: now,
+        expiry: now + 43_200_000,
+    };
+    let result: Result<()> = async {
+        send(&pending).await?;
+        let mut tls = connect_alert(&h, &old).await?;
+        let first = answer_alert(&mut tls, &mut Default::default()).await?;
+        assert_eq!(first, pending);
+        let status = || {
+            let command = Command::AgentAlertStatus {
+                id: pending.id.clone(),
+                wait_secs: 5,
+            };
+            ipc::request(&h.core.paths.socket, command)
+        };
+        assert_eq!(status().await?["state"], "snoozed");
+        disconnect(&h, &old, tls).await?;
+
+        // The app unpaired without a connection, so this computer still knows it. The older
+        // one says that it dropped its copy; this one can ring it again.
+        drop(h.pair(&old).await?);
+        until(|| h.core.connected_devices().is_empty()).await?;
+        let mut tls = connect_alert(&h, &old).await?;
+        let dropped = AgentAlertState {
+            seq: None,
+            id: pending.id.clone(),
+            created: pending.created,
+            state: "withdrawn".into(),
+            until: None,
+            day: None,
+        };
+        write_frame(&mut tls, &Message::AlertState(dropped)).await?;
+        pending.created += 1;
+        let offered = answer_alert(&mut tls, &mut Default::default()).await?;
+        assert_eq!(offered, pending);
+        assert_eq!(status().await?["state"], "snoozed");
+        disconnect(&h, &old, tls).await?;
+
+        // The reinstalled app pairs and connects before anyone answers the
+        // replacement prompt. A later alert closes that first exchange.
+        drop(h.pair(&new).await?);
+        until(|| h.core.connected_devices().is_empty()).await?;
+        let mut later = pending.clone();
+        later.id = Id::new("bb".repeat(16))?;
+        later.line1 = "Sent after pairing".into();
+        send(&later).await?;
+        let mut tls = connect_alert(&h, &new).await?;
+        let (mut withdrawn, mut received) = (Default::default(), Vec::new());
+        while !received.contains(&later) {
+            received.push(answer_alert(&mut tls, &mut withdrawn).await?);
+        }
+        let offer = h.core.ui_snapshot().replacements.pop();
+        let offer = offer.context("replacement offer")?;
+        h.core.decide_replacement(offer.id, true, None).await?;
+        received.push(answer_alert(&mut tls, &mut withdrawn).await?);
+        pending.created += 1;
+        let outcome = status().await?;
+        assert_eq!(
+            (received, &outcome["state"]),
+            (vec![later, pending.clone()], &"snoozed".into())
+        );
+
+        pending.created += 1000;
+        pending.line1 = "Updated after the change".into();
+        send(&pending).await?;
+        assert_eq!(answer_alert(&mut tls, &mut withdrawn).await?, pending);
+        disconnect(&h, &new, tls).await
+    }
+    .await;
+    stop.send_replace(true);
+    server.await??;
+    h.stop().await?;
+    result
 }

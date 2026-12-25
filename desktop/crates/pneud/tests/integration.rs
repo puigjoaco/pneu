@@ -760,13 +760,9 @@ async fn unknown_clients_obey_provisional_and_total_connection_quotas() -> Resul
     tokio::time::sleep(Duration::from_millis(1050)).await;
     let mut tls = raw_connect(&h, &stranger).await?;
     assert_admission_rejection(&mut tls).await?; // still occupied after throttle expires
-    // Paired clients bypass the provisional slot, but hold a total connection
-    // permit even while waiting for HELLO, as do unfinished TLS handshakes.
-    let mut held = Vec::new();
-    for _ in 0..14 {
-        held.push(raw_connect(&h, &phone).await?);
-    }
-    // Reserve the last permit with a handshake paused before client authentication.
+    drop(provisional);
+    // An unfinished TLS handshake holds a permit of its source: pause one before
+    // client authentication.
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let config = pneud::tls::client_config(&phone.identity, h.core.identity.fingerprint.clone())?;
     let mut client = rustls::ClientConnection::new(
@@ -782,13 +778,42 @@ async fn unknown_clients_obey_provisional_and_total_connection_quotas() -> Resul
         tokio::time::timeout(Duration::from_secs(2), handshake.read(&mut byte)).await??,
         1
     );
+    // So do paired clients waiting for HELLO, which bypass the provisional slot.
+    let mut held = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while held.len() < 3 {
+            // The permit of the provisional connection returns soon after it ends.
+            if let Ok(tls) = raw_connect(&h, &phone).await {
+                held.push(tls);
+            }
+        }
+    })
+    .await?;
     assert!(
         raw_connect(&h, &stranger).await.is_err(),
-        "all sixteen connection permits held"
+        "all four permits of this source held"
     );
+    // macOS answers only on 127.0.0.1, so it has no other source.
+    #[cfg(target_os = "linux")]
+    {
+        let connect_from = async |host: u8| -> Result<_> {
+            let socket = tokio::net::TcpSocket::new_v4()?;
+            socket.bind(([127, 0, 0, host], 0).into())?;
+            Ok(socket.connect(h.address.parse()?).await?)
+        };
+        let mut silent = Vec::new();
+        for n in 0..12 {
+            silent.push(connect_from(2 + n / 4).await?);
+        }
+        let mut extra = connect_from(5).await?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), extra.read(&mut byte)).await??,
+            0,
+            "all sixteen connection permits held"
+        );
+    }
     drop(held);
     drop(handshake);
-    drop(provisional);
     h.stop().await
 }
 
@@ -3598,7 +3623,7 @@ async fn sweep_ready_budget_refuses_extra_peer_and_allows_same_peer_replacement(
         Message::Pong(ping)
     );
     let mut pending = Vec::new();
-    for _ in 0..16 {
+    for _ in 0..4 {
         pending.push(raw_connect(&h, &phones[0]).await?);
     }
     let overflow = raw_connect(&h, &phones[0]).await;

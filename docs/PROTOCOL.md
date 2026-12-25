@@ -38,7 +38,10 @@ structural checks. Immediately after TLS, before reading any protocol frame, it
 checks the client fingerprint. Unless it is paired or admissible under an active
 pairing invitation and admission quotas, the acceptor sends `ERROR unauthorized` with a
 short message and closes within the 2 s fatal-close bound. Unknown clients count
-toward the same total connection and handshake limits. During pairing only,
+toward the same total connection and handshake limits. An acceptor SHOULD also
+bound how many connections from one source address wait for admission, so that
+every source finds room, and close the excess ones before TLS. Dialers treat that
+close as an ordinary transport failure and retry. During pairing only,
 admitted unknown clients enter the restricted provisional state specified below.
 On plain direct links, dialers treat `ERROR unauthorized` from an acceptor
 authenticated against the stored pin as a revocation signal ("Pairing lost"),
@@ -840,7 +843,8 @@ cancellation by phase; receipt waiters never hold the writer while waiting.
    admitted unknown clients may proceed only into a restricted provisional state.
    Limit provisional connections to one and rate-limit admission/token failures
    locally; total connection and handshake limits also cover unknown clients.
-2. **HELLO exchange.** Dialer sends HELLO first within 10 s of TLS completion. The acceptor
+2. **HELLO exchange.** Dialer sends HELLO first within 10 s of TLS completion, or
+   within 3 s if it is not paired yet. The acceptor
    replies with HELLO within 10 s of receiving it. No other message is allowed
    before both HELLOs except ERROR. Each endpoint sends HELLO exactly once.
    A version other than 1 yields `ERROR version_mismatch` with
@@ -850,8 +854,11 @@ cancellation by phase; receipt waiters never hold the writer while waiting.
    after the first pairing. Failure is `unauthorized`. Neither side sends
    PAIR_REQUEST/PAIR_RESULT for a normal authenticated reconnect.
 4. **Unknown dialer → PAIRING.** Only the dialer may send PAIR_REQUEST and only the acceptor may
-   send PAIR_RESULT. Request must arrive within 10 s after HELLO exchange; no
-   application frames or keepalives are allowed in this restricted state. Dialer
+   send PAIR_RESULT. Request must arrive within 3 s after HELLO exchange; no
+   application frames or keepalives are allowed in this restricted state. The waits
+   for an unpaired dialer are short because there is only one provisional connection:
+   a dialer MUST have any confirmation from its user before it connects, and after a
+   timeout it can retry the same attempt. Dialer
    waits at most 10 s for the result. The acceptor checks window/expiry and compares the
    secret in constant time. The acceptor binds the TLS-presented fingerprint to HELLO
    device ID and durably stores it, then atomically consumes the invitation
@@ -1741,7 +1748,7 @@ Ceilings: 10,000 files+directories; depth ≤32 components; path ≤4,096 UTF-8 
 
 ### Capture, paths and collision mapping
 
-Reject structural escape before mapping: leading/trailing `/`, empty components, `.`/`..`, any backslash/NUL, absolute/drive/UNC/device-prefix paths and drive-shaped components such as `C:`. Never percent-decode. Root uses existing basename validation. Map a reserved save-root control name (including `.pneu-staging`) to a safe root; that spelling inside the private tree is ordinary data. After structural validation apply existing per-platform basename mapping (Windows devices/ADS/forbidden characters/trailing dots/spaces, Unix ordinary names). Never open raw peer path strings as authority.
+Reject structural escape before mapping: leading/trailing `/`, empty components, `.`/`..`, any backslash/NUL, absolute/drive/UNC/device-prefix paths and drive-shaped components such as `C:`. Never percent-decode. Root uses existing basename validation. Map a reserved save-root control name (including `.pneu-staging`) to a safe root; that spelling inside the private tree is ordinary data. After structural validation apply existing per-platform basename mapping (Windows devices/ADS/forbidden characters/trailing dots/spaces; on Unix control and text-direction characters become `_`). Like a single received file, a Unix root also loses surrounding whitespace and leading dots; entries inside the tree keep them, so dotfiles arrive as sent. Never open raw peer path strings as authority.
 
 At manifest acceptance, calculate and persist **one complete entry-index → local relative path map**. In manifest order, within each mapped parent, keep a free mapped basename or add ` (2)`, ` (3)`, … before a file extension (directories: after entire name), scalar-safe truncating the stem to the component limit. Compare using actual destination case/normalization equivalence; descendants follow their ancestor's chosen mapping. Number until unique, including names that already contain suffixes. Valid mapped-name collisions never reject the folder or overwrite a sibling. Persist mapping before creating children; reuse on resume, never recompute against a partial tree. A platform path-length/representation limit still produces `unsupported_kind`; suffixing cannot make every structurally valid path representable.
 
@@ -1864,6 +1871,14 @@ The first valid phone receipt binds an alert to that phone on the PC, durably ac
 content updates and restarts. Other phones receive withdrawal of their copies; their
 terminal receipts ACK only cleanup and cannot change the authoritative outcome or
 sequence. This keeps independent phone counters separate.
+Unpairing or replacing that phone returns its unfinished alerts to the queue as a new
+revision (`created` + 1), and the PC offers them to every paired phone again. Calendar ones
+stay closed, because their event stays in the user's calendar. The PC sends a withdrawal
+only to phones that may have the alert. A phone that reports `withdrawn` for an alert the PC
+did not withdraw dropped its copy; older apps do that when they unpair, and also delete the
+event. If the alert was bound to it, the PC returns it to the queue the same way, Calendar
+ones included. If it was bound to no phone, the PC keeps it pending and offers that phone
+its next revision.
 Receivers reject older/equal sequences and never regress a terminal outcome without
 a strictly newer sequence (explicit phone Undo). Missing sequences cannot reopen finals.
 A state is the application-level ACK after Room persistence; no transfer ACK is
@@ -2123,7 +2138,8 @@ while applying TCP backpressure. PING and receipt timers use monotonic time.
 On timeout close and retry all pending work. An interrupted file delivery stays
 queued whatever the offline-queue setting, and resumes after reconnecting. While
 connections keep ending without the receiver's offset advancing, that delivery's
-retries back off to 60 s without delaying other deliveries.
+retries back off to 60 s without delaying other deliveries. The computer counts every
+lost connection, also those that advanced.
 
 | NACK code | `retryable` | Handling |
 | --- | --- | --- |

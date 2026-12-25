@@ -389,6 +389,7 @@ fn forget(tx: &Transaction<'_>, id: &Id, pin: &Hash, delta: &mut SetupDelta) -> 
         params![id.as_str(), pin.as_str()],
     )? != 0
     {
+        return_alerts(tx, id)?;
         tx.execute(
             "UPDATE peer_generations SET generation=generation+1 WHERE device=?",
             [id.as_str()],

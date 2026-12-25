@@ -224,7 +224,7 @@ impl Outbox {
                 drop(q);
                 for (device,generation,session) in rows {
                     if !live.iter().any(|(d,g,s)|d.as_str()==device && *g==generation as u64 && *s==session as u64) {
-                        c.execute("UPDATE outbox_deliveries SET state=?,error='Connection lost',retry_at=0 WHERE device=? AND generation=? AND session=? AND state='sending'",params![this.disconnected_state(),device,generation,session])?;
+                        c.execute("UPDATE outbox_deliveries SET state='queued',error='Connection lost',retry_at=0 WHERE device=? AND generation=? AND session=? AND state='sending'",params![device,generation,session])?;
                     }
                 }
                 Ok(())

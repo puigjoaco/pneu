@@ -45,8 +45,31 @@ pub(crate) fn normalize_legacy_hello(hello: &mut pneu_proto::Hello, outbound: bo
     }
 }
 
+/// The phone that took this alert no longer has it, so it is pending again for every
+/// phone. It counts as a new revision: an answer about an earlier copy comes too late.
+pub(crate) fn return_alert(tx: &Transaction<'_>, id: &str) -> Result<()> {
+    tx.execute("UPDATE agent_alerts SET state='queued',result=NULL,payload=json_set(payload,'$.created',json_extract(payload,'$.created')+1) WHERE id=?", [id])?;
+    tx.execute("DELETE FROM agent_alert_receipts WHERE id=?", [id])?;
+    tx.execute("DELETE FROM agent_alert_authority WHERE id=?", [id])?;
+    Ok(())
+}
+/// The pairing with this phone ends. An alert it saved in Calendar stays there.
+fn return_alerts(tx: &Transaction<'_>, phone: &Id) -> Result<()> {
+    let unfinished: Vec<String> = {
+        let mut q = tx.prepare("SELECT a.id FROM agent_alerts a JOIN agent_alert_authority o ON o.id=a.id WHERE o.peer=? AND a.state NOT IN ('done','withdrawn','expired','calendar','calendar_update')")?;
+        q.query_map([phone.as_str()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for id in unfinished {
+        return_alert(tx, &id)?;
+    }
+    // If it pairs again, it is also asked again about the ones it did not take.
+    tx.execute("DELETE FROM agent_alert_receipts WHERE peer=? AND id IN (SELECT id FROM agent_alerts WHERE state='queued')", [phone.as_str()])?;
+    Ok(())
+}
 /// Ordinary direct-unpair mutation, also used by local reinstall replacement.
 fn remove_binding(tx: &Transaction<'_>, device: &Id) -> Result<i64> {
+    return_alerts(tx, device)?;
     tx.execute(
         "DELETE FROM members_receipts WHERE device=?",
         [device.as_str()],
@@ -708,7 +731,7 @@ impl Store {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS agent_alerts(id TEXT PRIMARY KEY,thread_ref TEXT,payload TEXT NOT NULL,state TEXT NOT NULL,result TEXT);
             CREATE TABLE IF NOT EXISTS agent_alert_receipts(id TEXT NOT NULL REFERENCES agent_alerts(id) ON DELETE CASCADE,peer TEXT NOT NULL,PRIMARY KEY(id,peer));
             CREATE TABLE IF NOT EXISTS agent_alert_authority(id TEXT PRIMARY KEY REFERENCES agent_alerts(id) ON DELETE CASCADE,peer TEXT NOT NULL);
-            INSERT OR IGNORE INTO agent_alert_authority SELECT id,MIN(peer) FROM agent_alert_receipts GROUP BY id HAVING COUNT(*)=1;")?;
+            CREATE TABLE IF NOT EXISTS agent_alert_offers(id TEXT NOT NULL REFERENCES agent_alerts(id) ON DELETE CASCADE,peer TEXT NOT NULL,PRIMARY KEY(id,peer));")?;
         history::migrate(&tx)?;
         outbox::migrate(&tx)?;
         let setup = members::migrate(&tx)?;
@@ -911,6 +934,19 @@ impl Store {
             tx.commit()?;
             Ok(result)
         })
+    }
+    /// [`Store::peer_write`] for work that is simply over once this session's pairing ends.
+    pub(crate) async fn while_paired<T: Default + Send + 'static>(
+        &self,
+        device: &Id,
+        f: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let epoch = self.peer_epoch(device);
+        self.blocking(move |store| match store.peer_write(epoch, f) {
+            Err(error) if error.is::<PairingRevoked>() => Ok(T::default()),
+            result => result,
+        })
+        .await
     }
     #[cfg(test)]
     fn delay_next_peer_write(
@@ -1265,6 +1301,7 @@ impl Store {
                 };
                 let previous_setup = members::state(&tx)?.links.into_iter().find(|l|l.device==device);
                 tx.execute("DELETE FROM members_receipts WHERE device=?",[device.as_str()])?;
+                return_alerts(&tx, &device)?;
                 tx.execute("DELETE FROM peers WHERE id=?", [device.as_str()])?;
                 let role = if hello.as_ref().is_some_and(|h| h.role == Some(pneu_proto::DeviceRole::Computer)) { "computer" } else { "phone" };
                 let addresses = hello.as_ref().and_then(|h| h.addresses.clone()).unwrap_or_default();

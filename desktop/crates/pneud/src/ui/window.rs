@@ -822,7 +822,8 @@ fn recipient_details(peers: &[Peer], transfers: &[Transfer], key: &str) -> Vec<R
             let detail = match t.state.as_str() {
                 "sending" => format!("Sending · {}", size_pair(t.sent, t.size)),
                 "staging" => "Preparing…".into(),
-                "queued" | "waiting_for_device" => "Waiting · not connected".into(),
+                "queued" => "Waiting".into(),
+                "waiting_for_device" => "Waiting · not connected".into(),
                 "failed" if t.error.as_deref() == Some("Needs a Pneu update") => {
                     "Needs a Pneu update".into()
                 }

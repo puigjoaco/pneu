@@ -3566,7 +3566,7 @@ mod tests {
             a.ui_snapshot()
                 .transfers
                 .iter()
-                .any(|t| t.operation == operation && t.state == "failed")
+                .any(|t| t.operation == operation && t.state == "waiting_for_device")
         })
         .await?;
         until(|| b.connected_devices().is_empty()).await?;
@@ -3595,15 +3595,13 @@ mod tests {
         a.store
             .call(move |c| {
                 c.execute(
-                    "UPDATE outbox_deliveries SET sent=? WHERE state='failed'",
+                    "UPDATE outbox_deliveries SET sent=? WHERE state='queued'",
                     [advisory_offset],
                 )?;
                 Ok(())
             })
             .await?;
         let mut events = b.subscribe();
-        a.retry_transfer(operation.clone(), b.identity.device_id.clone())
-            .await?;
         let dialing = a.clone();
         let pin = b.identity.fingerprint.clone();
         let second = Task::spawn(resume_test_link(dialing, address, pin));
@@ -3691,7 +3689,7 @@ mod tests {
             a.ui_snapshot()
                 .transfers
                 .iter()
-                .any(|t| t.operation == operation && t.state == "failed")
+                .any(|t| t.operation == operation && t.state == "waiting_for_device")
         })
         .await?;
         until(|| b.connected_devices().is_empty()).await?;
@@ -3720,15 +3718,13 @@ mod tests {
         a.store
             .call(move |c| {
                 c.execute(
-                    "UPDATE outbox_deliveries SET sent=? WHERE state='failed'",
+                    "UPDATE outbox_deliveries SET sent=? WHERE state='queued'",
                     [advisory_offset],
                 )?;
                 Ok(())
             })
             .await?;
         let mut events = b.subscribe();
-        a.retry_transfer(operation.clone(), b.identity.device_id.clone())
-            .await?;
         let dialing = a.clone();
         let pin = b.identity.fingerprint.clone();
         let second = Task::spawn(resume_test_link(dialing, address, pin));

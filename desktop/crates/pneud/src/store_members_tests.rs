@@ -99,6 +99,33 @@ impl Fixture {
     }
 }
 #[tokio::test]
+async fn setup_removal_returns_the_unfinished_alerts_of_a_linked_phone() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut phone = member(3);
+    phone.role = DeviceRole::Phone;
+    f.merge(f.snapshot(vec![phone])).await?;
+    f.s.call(|c| {
+        for (alert, state) in [("open", "ringing"), ("closed", "done")] {
+            c.execute("INSERT INTO agent_alerts VALUES(?,NULL,'{\"created\":5}',?,'{}')", [alert, state])?;
+            c.execute("INSERT INTO agent_alert_authority VALUES(?,?)", params![alert, id(3).as_str()])?;
+            c.execute("INSERT INTO agent_alert_receipts VALUES(?,?)", params![alert, id(3).as_str()])?;
+        }
+        Ok(())
+    })
+    .await?;
+    f.s.setup_remove(id(2), id(3), |_| {}).await?;
+    assert!(f.pin(3).await?.is_none());
+    let left: String = f
+        .s
+        .call(|c| {
+            let sql = "SELECT group_concat(row,'; ') FROM (SELECT id||' '||state||' '||payload||' '||(SELECT count(*) FROM agent_alert_authority o WHERE o.id=a.id)||(SELECT count(*) FROM agent_alert_receipts r WHERE r.id=a.id) AS row FROM agent_alerts a ORDER BY id)";
+            Ok(c.query_row(sql, [], |r| r.get(0))?)
+        })
+        .await?;
+    assert_eq!(left, r#"closed done {"created":5} 11; open queued {"created":6} 00"#);
+    Ok(())
+}
+#[tokio::test]
 async fn setup_remote_scope_tracks_hello_without_changing_local_scope() -> Result<()> {
     let f = Fixture::new().await?;
     assert_eq!(

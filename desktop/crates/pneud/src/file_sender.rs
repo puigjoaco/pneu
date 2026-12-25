@@ -888,9 +888,6 @@ impl Core {
         generation: u64,
         session: u64,
     ) -> SessionRecovery {
-        self.outbox
-            .retry_disconnected
-            .store(self.config().queue_offline, Ordering::SeqCst);
         SessionRecovery {
             outbox: self.outbox.clone(),
             device,

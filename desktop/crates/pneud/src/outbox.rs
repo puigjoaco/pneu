@@ -181,7 +181,6 @@ pub(crate) struct Outbox {
     folder_capabilities: Arc<Mutex<HashMap<Id, (u64, bool)>>>,
     preparing: Arc<Mutex<HashMap<Id, Transfer>>>,
     pub(crate) stopping: Arc<std::sync::atomic::AtomicBool>,
-    pub(crate) retry_disconnected: Arc<std::sync::atomic::AtomicBool>,
     operations: Arc<Mutex<Vec<AdmissionOperation>>>,
     // Cancellation outlives visibility/pruning of the operation history until
     // its admission worker has stopped touching sources.
@@ -281,7 +280,6 @@ impl Outbox {
             folder_capabilities: Arc::default(),
             preparing: Arc::default(),
             stopping: Arc::default(),
-            retry_disconnected: Arc::default(),
             operations: Arc::default(),
             cancelled_admissions: Arc::default(),
             #[cfg(test)]
@@ -354,15 +352,6 @@ impl Outbox {
             }
         }
         Ok(outbox)
-    }
-    pub(crate) async fn recover_startup(&self, queue: bool) -> Result<()> {
-        self.retry_disconnected
-            .store(queue, std::sync::atomic::Ordering::SeqCst);
-        let this = self.clone();
-        self.store.blocking(move |_| {
-            this.store.locked(|c| {c.execute("UPDATE outbox_deliveries SET state='failed' WHERE state='queued' AND error='Connection lost' AND NOT ?",[queue])?;Ok(())})?;
-            this.refresh()
-        }).await
     }
     pub(crate) fn supports(&self, device: &Id, generation: u64) -> Option<bool> {
         self.capabilities
@@ -777,7 +766,9 @@ impl Outbox {
                 // have waited behind the replacement's reconciliation.
                 if !current() {return Ok(None);}
                 let tx=c.transaction()?;
-                tx.execute("UPDATE outbox_deliveries SET state=?,error='Connection lost',retry_at=0 WHERE device=? AND generation=? AND session<>? AND state='sending'",params![this.disconnected_state(),device.as_str(),generation as i64,session as i64])?;
+                // Resume at once after one lost session. A delivery that keeps losing
+                // them waits as in recover(), which this claim has just overtaken.
+                tx.execute("UPDATE outbox_deliveries SET state='queued',error='Connection lost',retry_at=CASE WHEN retries<2 THEN 0 ELSE ?+min(60000,2000*(1 << min(retries-1,5))) END WHERE device=? AND generation=? AND session<>? AND state='sending'",params![crate::now_ms() as i64,device.as_str(),generation as i64,session as i64])?;
                 let row=tx.query_row("SELECT a.meta,d.fingerprint FROM outbox_deliveries d JOIN outbox_artifacts a ON a.id=d.artifact JOIN peers p ON p.id=d.device AND p.generation=d.generation AND p.fp=d.fingerprint WHERE d.device=? AND d.generation=? AND d.state='queued' AND d.retry_at<=? ORDER BY a.rowid LIMIT 1",params![device.as_str(),generation as i64,crate::now_ms() as i64],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
                 let Some((meta,fp))=row else {tx.commit()?;return Ok(None)};let begin:FileBegin=serde_json::from_str(&meta)?;let fingerprint=Hash::new(fp)?;
                 tx.execute("UPDATE outbox_deliveries SET state='sending',retries=retries+1,error=NULL,session=? WHERE artifact=? AND device=?",params![session as i64,begin.transfer_id.as_str(),device.as_str()])?;tx.commit()?;
@@ -863,16 +854,6 @@ impl Outbox {
             this.store.locked(|c|{c.execute("UPDATE outbox_deliveries SET state='failed',error=? WHERE artifact=? AND device=? AND generation=? AND session=? AND state='sending'",params![error,delivery.begin.transfer_id.as_str(),delivery.authority.device.as_str(),delivery.authority.generation as i64,delivery.session as i64])?;Ok(())})?;this.refresh()
         }).await
     }
-    fn disconnected_state(&self) -> &'static str {
-        if self
-            .retry_disconnected
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            "queued"
-        } else {
-            "failed"
-        }
-    }
     pub(crate) async fn recover(
         &self,
         device: Id,
@@ -881,14 +862,9 @@ impl Outbox {
         error: Option<String>,
     ) -> Result<()> {
         self.defer_recovery(device.clone(), generation, session, error.clone());
-        let state = if error.as_deref() == Some("Connection lost") {
-            self.disconnected_state()
-        } else {
-            "queued"
-        };
         let this = self.clone();
         self.store.blocking(move |_| {
-            this.store.locked(|c| {c.execute("UPDATE outbox_deliveries SET state=?,error=?,retry_at=?+min(60000,2000*(1 << min(max(retries-1,0),5))) WHERE device=? AND generation=? AND session=? AND state='sending'",params![state,error,crate::now_ms() as i64,device.as_str(),generation as i64,session as i64])?;Ok(())})?;this.refresh()?;this.recovery.lock().expect("outbox recovery").remove(&(device,generation,session));Ok(())
+            this.store.locked(|c| {c.execute("UPDATE outbox_deliveries SET state='queued',error=?,retry_at=?+min(60000,2000*(1 << min(max(retries-1,0),5))) WHERE device=? AND generation=? AND session=? AND state='sending'",params![error,crate::now_ms() as i64,device.as_str(),generation as i64,session as i64])?;Ok(())})?;this.refresh()?;this.recovery.lock().expect("outbox recovery").remove(&(device,generation,session));Ok(())
         }).await
     }
     pub(crate) async fn change(
@@ -1161,7 +1137,6 @@ mod tests {
             })
             .await?;
         assert_eq!(sent, 7);
-        q.recover_startup(true).await?;
         let replacement = q.claim(id(1), peers[0].generation, 11).await?.unwrap();
         assert_eq!(replacement.begin.transfer_id, artifact);
         q.progress(&replacement, 3); // READY can rewind the advisory UI offset.
@@ -1256,70 +1231,72 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn advisory_a2_replacement_resume_obeys_offline_queue_policy() -> Result<()> {
-        for queue in [false, true] {
-            for reconcile in [false, true] {
-                let (_dir, q, peers, source) = fixture().await?;
-                q.recover_startup(queue).await?;
-                q.admit(id(9), source, vec![peers[0].clone()], PEER_BYTES)
-                    .await?;
-                let first = q.claim(id(1), peers[0].generation, 10).await?.unwrap();
-                q.negotiate_resume(first.clone(), true).await?;
-                q.progress(&first, 7);
-                q.checkpoint_progress(first.clone()).await?;
-                if reconcile {
-                    q.reconcile_sessions(Vec::new).await?;
-                }
-                let replacement = q.claim(id(1), peers[0].generation, 11).await?;
-                assert_eq!(
-                    replacement.is_some(),
-                    queue,
-                    "queue={queue}, reconcile={reconcile}"
-                );
-                let rows = q.snapshot(&[]);
-                assert_eq!(rows[0].sent, 7);
-                if !queue {
-                    assert_eq!(rows[0].state, "failed");
-                    assert_eq!(rows[0].error.as_deref(), Some("Connection lost"));
-                }
-                q.recover(
-                    id(1),
-                    peers[0].generation,
-                    10,
-                    Some("Connection lost".into()),
-                )
+    async fn advisory_a2_replacement_resumes_once_then_waits_like_a_lost_connection() -> Result<()>
+    {
+        for reconcile in [false, true] {
+            let (_dir, q, peers, source) = fixture().await?;
+            let generation = peers[0].generation;
+            q.admit(id(9), source, vec![peers[0].clone()], PEER_BYTES)
                 .await?;
-                assert_eq!(
-                    q.snapshot(&[])[0].state,
-                    if queue { "sending" } else { "failed" }
-                );
+            let first = q.claim(id(1), generation, 10).await?.unwrap();
+            q.negotiate_resume(first.clone(), true).await?;
+            q.progress(&first, 7);
+            q.checkpoint_progress(first.clone()).await?;
+            if reconcile {
+                q.reconcile_sessions(Vec::new).await?;
             }
+            let replacement = q.claim(id(1), generation, 11).await?.unwrap();
+            assert_eq!(q.snapshot(&[])[0].sent, 7);
+            q.recover(id(1), generation, 10, Some("Connection lost".into()))
+                .await?;
+            assert!(q.current(&replacement), "reconcile={reconcile}");
+            // From the second lost session on, the wait holds and grows no matter
+            // which side gets there first: the replacement's claim or recover().
+            for (claims, wait) in [(2, 4_000), (3, 8_000), (6, 60_000), (40, 60_000)] {
+                for overtaken in [true, false] {
+                    q.store
+                        .call(move |c| {
+                            c.execute("UPDATE outbox_deliveries SET state='sending',session=11,retry_at=0,retries=?", [claims])?;
+                            Ok(())
+                        })
+                        .await?;
+                    let now = crate::now_ms() as i64;
+                    if !overtaken {
+                        q.recover(id(1), generation, 11, None).await?;
+                    }
+                    assert!(q.claim(id(1), generation, 12).await?.is_none());
+                    let sql = "SELECT retry_at FROM outbox_deliveries";
+                    let retry_at: i64 = q
+                        .store
+                        .call(move |c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+                        .await?;
+                    assert!((wait..wait + 5_000).contains(&(retry_at - now)));
+                }
+            }
+            assert_eq!(q.snapshot(&[])[0].state, "waiting_for_device");
         }
         Ok(())
     }
     #[tokio::test]
-    async fn resume_restart_preserves_progress_and_obeys_offline_queue_policy() -> Result<()> {
-        for queue in [false, true] {
-            let (dir, q, peers, source) = fixture().await?;
-            q.admit(id(9), source, vec![peers[0].clone()], PEER_BYTES)
-                .await?;
-            let delivery = q.claim(id(1), peers[0].generation, 10).await?.unwrap();
-            q.negotiate_resume(delivery.clone(), true).await?;
-            q.progress(&delivery, 7);
-            q.checkpoint_progress(delivery.clone()).await?;
-            let store = q.store.clone();
-            drop(q);
-            super::super::tests::close_for_restart(store).await?;
-            let q = Outbox::open(
-                Store::open(&dir.path().join("state.sqlite3"))?,
-                &dir.path().join("outbox"),
-            )?;
-            q.recover_startup(queue).await?;
-            let rows = q.snapshot(&[id(1)]);
-            assert_eq!(rows[0].sent, 7);
-            assert_eq!(rows[0].state, if queue { "queued" } else { "failed" });
-            assert_eq!(rows[0].error.as_deref(), Some("Connection lost"));
-        }
+    async fn resume_restart_preserves_progress_and_keeps_the_delivery_queued() -> Result<()> {
+        let (dir, q, peers, source) = fixture().await?;
+        q.admit(id(9), source, vec![peers[0].clone()], PEER_BYTES)
+            .await?;
+        let delivery = q.claim(id(1), peers[0].generation, 10).await?.unwrap();
+        q.negotiate_resume(delivery.clone(), true).await?;
+        q.progress(&delivery, 7);
+        q.checkpoint_progress(delivery.clone()).await?;
+        let store = q.store.clone();
+        drop(q);
+        super::super::tests::close_for_restart(store).await?;
+        let q = Outbox::open(
+            Store::open(&dir.path().join("state.sqlite3"))?,
+            &dir.path().join("outbox"),
+        )?;
+        let rows = q.snapshot(&[id(1)]);
+        assert_eq!(rows[0].sent, 7);
+        assert_eq!(rows[0].state, "queued");
+        assert_eq!(rows[0].error.as_deref(), Some("Connection lost"));
         Ok(())
     }
     #[tokio::test]
@@ -1763,7 +1740,6 @@ mod regression_tests {
     -> Result<()> {
         let (_dir, q, peers, source) = fixture().await?;
         q.admit(id(9), source, peers.clone(), PEER_BYTES).await?;
-        q.recover_startup(true).await?;
         let first = q.claim(id(1), peers[0].generation, 10).await?.unwrap();
         q.store.call(|c| {c.execute_batch("CREATE TRIGGER refuse_recovery BEFORE UPDATE OF state ON outbox_deliveries WHEN OLD.state='sending' AND NEW.state='queued' BEGIN SELECT RAISE(ABORT,'recovery failure'); END;")?;Ok(())}).await?;
         assert!(
