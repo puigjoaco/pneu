@@ -870,7 +870,11 @@ async fn setup_partial_knowledge_refusals_and_established_unauthorized_retain_tr
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     synchronized_setup(&a.core, &b.core).await?;
     let generation = a.core.store.pairing_generation(&b.core.identity.device_id);
-    let mut events = a.core.subscribe();
+    let session = || {
+        let state = a.core.sessions.lock().unwrap();
+        state.sessions.get(&b.core.identity.device_id).map(|s| s.id)
+    };
+    let closed = session();
     b.core
         .sessions
         .lock()
@@ -880,19 +884,8 @@ async fn setup_partial_knowledge_refusals_and_established_unauthorized_retain_tr
         .unwrap()
         .close
         .send_replace(Some(CloseReason::Error(ErrorCode::Unauthorized)));
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(Event::ConnectionChanged {
-                device,
-                connected: false,
-            }) = events.recv().await
-                && device == b.core.identity.device_id
-            {
-                break;
-            }
-        }
-    })
-    .await?;
+    // Both dial after pairing. A crossed dial may take over before this one ends.
+    until(|| session() != closed).await?;
     assert_eq!(
         a.core.store.pairing_generation(&b.core.identity.device_id),
         generation

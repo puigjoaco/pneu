@@ -2728,6 +2728,71 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn lower_ids_dial_survives_the_crossed_one_that_its_peer_closed() -> Result<()> {
+        let (_da, mut a, mut la) = core().await?;
+        let (_db, mut b, mut lb) = core().await?;
+        // Either randomly generated identity may be lower; it is A here.
+        if a.identity.device_id.as_str() > b.identity.device_id.as_str() {
+            std::mem::swap(&mut a, &mut b);
+            std::mem::swap(&mut la, &mut lb);
+        }
+        let (at_a, at_b) = (la.local_addr()?.to_string(), lb.local_addr()?.to_string());
+        let captured = bind(&a, &b).await?;
+        bind(&b, &a).await?;
+        let sa = tokio::spawn(a.clone().serve(la, false));
+        let sb = tokio::spawn(b.clone().serve(lb, false));
+        // A starts to dial. B, with fewer dead addresses to try, gets through first.
+        let candidate = a.next_candidate.fetch_add(1, Ordering::SeqCst);
+        let crossed = tokio::spawn(resume_test_link(
+            b.clone(),
+            at_a,
+            a.identity.fingerprint.clone(),
+        ));
+        until(|| a.connected_devices().len() == 1 && b.connected_devices().len() == 1).await?;
+        // A gets through too. B keeps this connection and closes the one it had made.
+        let pin = b.identity.fingerprint.clone();
+        let ComputerLink {
+            mut tls,
+            hello,
+            remote,
+            permit,
+            transport: _transport,
+            setup_sent,
+            ..
+        } = a.connect_computer(&[at_b], pin.clone(), None).await?;
+        let buffered = a.confirm_peer_ready(&mut tls).await?;
+        until(|| a.connected_devices().is_empty()).await?;
+        let kept = tokio::spawn(a.clone().register_buffered_setup(
+            tls,
+            hello,
+            pin,
+            remote,
+            permit,
+            captured,
+            true,
+            false,
+            buffered,
+            Some(candidate),
+            setup_sent,
+        ));
+        until(|| {
+            [&a, &b].iter().all(|core| {
+                let snapshot = core.ui_snapshot();
+                let dialer = snapshot.devices.first().and_then(|d| d.dialer.clone());
+                dialer.as_ref() == Some(&a.identity.device_id)
+            })
+        })
+        .await?;
+        assert!(!kept.is_finished());
+        crossed.await??;
+        a.request_shutdown();
+        b.request_shutdown();
+        sa.await??;
+        sb.await??;
+        let _ = kept.await?;
+        Ok(())
+    }
+    #[tokio::test]
     async fn higher_id_one_way_dial_survives_and_unpair_stops_worker() -> Result<()> {
         let (_da, mut a, la) = core().await?;
         let (_db, mut b, lb) = core().await?;

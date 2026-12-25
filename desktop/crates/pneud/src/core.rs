@@ -3672,18 +3672,23 @@ impl Core {
                 scope.as_ref().is_some_and(|scope| {
                     scope.candidate_generation.load(Ordering::SeqCst) > started
                 })
-            }) && !state
-                .sessions
-                .get(&hello.device_id)
-                .is_some_and(|previous| {
-                    previous.mesh
-                        && hello.capabilities.iter().any(|c| c == "mesh")
-                        && previous.outbound != outbound
-                })
+            }) && !(outbound
+                && hello.capabilities.iter().any(|c| c == "mesh")
+                && self.identity.device_id.as_str() < hello.device_id.as_str())
+                && !state
+                    .sessions
+                    .get(&hello.device_id)
+                    .is_some_and(|previous| {
+                        previous.mesh
+                            && hello.capabilities.iter().any(|c| c == "mesh")
+                            && previous.outbound != outbound
+                    })
             {
                 // A newer candidate already registered (possibly disconnected).
                 // Only live opposite-direction mesh duplicates still need the
-                // deterministic dialer ranking below.
+                // deterministic dialer ranking below. The lower ID's own dial is
+                // never stale against a crossed one: the peer keeps it, and closed
+                // the one it had made as soon as this one was READY there.
                 Some(ErrorCode::ConnectionReplaced)
             } else if state.sessions.len() >= SESSION_LIMIT
                 && !state.sessions.contains_key(&hello.device_id)
