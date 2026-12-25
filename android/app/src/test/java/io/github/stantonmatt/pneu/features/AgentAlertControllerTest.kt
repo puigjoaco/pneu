@@ -129,12 +129,25 @@ class AgentAlertControllerTest {
         val now=System.currentTimeMillis();val id="04".repeat(16)
         app.agentAlerts.receive("pc","PC",payload(id,now));app.agentAlerts.forget("pc")
         val closed=app.database.agentAlerts().find("pc",id);assertEquals("withdrawn",closed.state)
-        assertTrue("Unpairing is not an answer to the computer",alertReports(app.agentAlerts.records.value,"pc").isEmpty())
         assertEquals("withdrawn",app.agentAlerts.receive("pc","PC",payload(id,now-1)).state)
         val again=app.agentAlerts.receive("pc","PC",payload(id,now))
         assertEquals("ringing",again.state);assertTrue(again.stateSeq>closed.stateSeq);assertEquals(0L,again.finishedAt)
-        assertEquals(listOf(id),alertReports(app.agentAlerts.records.value,"pc").map {it.id})
         assertEquals("withdrawn",app.agentAlerts.receive("pc","PC",payload(id,now,"withdraw")).state)
+    }}
+    @Test fun whatUnpairingWithdrewReturnsWithThePairing()=runBlocking<Unit>(Dispatchers.IO) {fixture {app,provider->
+        val now=System.currentTimeMillis();val open="07".repeat(16);val withdrawn="08".repeat(16);val saved="09".repeat(16)
+        fun row(id:String)=app.database.agentAlerts().find("pc",id)
+        for(id in listOf(open,withdrawn,saved))app.agentAlerts.receive("pc","PC",payload(id,now))
+        app.agentAlerts.receive("pc","PC",payload(withdrawn,now,"withdraw"))
+        assertTrue(app.agentAlerts.choose(row(saved),"calendar",calendarId=1));val received=row(open).receivedAt
+        app.agentAlerts.forget("pc");assertNull(provider.event)
+        app.agentAlerts.pairedAgain("other");val before=row(open);assertEquals("withdrawn",before.state)
+        app.agentAlerts.pairedAgain("pc")
+        assertEquals("ringing",row(open).state);assertTrue(row(open).stateSeq>before.stateSeq)
+        assertEquals(0L,row(open).finishedAt);assertEquals(received,row(open).receivedAt)
+        assertEquals("Only its computer withdrew this one","withdrawn",row(withdrawn).state)
+        assertEquals("An answered alert must not ring again","calendar",row(saved).state);assertFalse(row(saved).calendarPending)
+        assertEquals("Its event returns on the same day",java.time.LocalDate.parse(row(saved).calendarDay).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli(),provider.event?.getAsLong(E.DTSTART))
     }}
     @Test fun withoutOpenAlertsTheServiceLeavesTheDatabaseAloneAndStillNoticesTheEndOfTheNight()=runBlocking<Unit>(Dispatchers.IO) {fixture {app,provider->
         val queries=java.util.concurrent.atomic.AtomicInteger()

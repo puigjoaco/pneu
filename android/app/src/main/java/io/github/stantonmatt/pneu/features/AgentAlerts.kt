@@ -175,9 +175,8 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
             val ref=payload["thread_ref"]?.asString
             if(ref!=null)for(old in dao.all())if(old.peerId==peer && old.id!=id && machine.live(old) && JsonParser.parseString(old.payload).asJsonObject["thread_ref"]?.asString==ref){machine.choose(old,"withdrawn",System.currentTimeMillis());runCatching {AgentAlertCalendar(context).remove(old)};save(old)}
         } else if(row.state=="withdrawn") {
-            // Computers offer only pending alerts. Unpairing here withdrew this one; pairing again brings it back.
-            row.state="queued";row.payload=payload.toString();row.expiry=payload["expiry"].asLong
-            row.receivedAt=System.currentTimeMillis();row.queuedAt=0;row.finishedAt=0
+            // Computers offer only pending alerts: another phone had this one, and it is gone.
+            reopen(row);row.receivedAt=System.currentTimeMillis();row.payload=payload.toString();row.expiry=payload["expiry"].asLong
         } else if(row.state !in setOf("done","expired") && payload["created"].asLong>=JsonParser.parseString(row.payload).asJsonObject["created"].asLong && row.payload!=payload.toString()) {
             row.payload=payload.toString();row.expiry=payload["expiry"].asLong
             if(row.state=="calendar")row.calendarPending=true
@@ -228,9 +227,21 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
     suspend fun forget(peer:String)=withContext(Dispatchers.IO){lock.withLock {
         val rows=dao.all().filter {it.peerId==peer && it.state !in setOf("done","withdrawn","expired")}
         if(rows.isEmpty())return@withLock
-        for(row in rows){row.state="withdrawn";row.nextAt=0;row.calendarPending=false;runCatching {AgentAlertCalendar(context).remove(row)};save(row)}
+        for(row in rows){row.nextAt=if(row.state=="calendar")UNPAIRED_EVENT else UNPAIRED;row.state="withdrawn";row.calendarPending=false;runCatching {AgentAlertCalendar(context).remove(row)};save(row)}
         reconcileLocked()
     }}
+    /** The pairing is back, and so is what unpairing withdrew here, unless its computer withdraws it. */
+    suspend fun pairedAgain(peer:String)=withContext(Dispatchers.IO){lock.withLock {
+        val rows=dao.all().filter {it.peerId==peer && it.state=="withdrawn" && it.nextAt in setOf(UNPAIRED,UNPAIRED_EVENT)}
+        if(rows.isEmpty())return@withLock
+        for(row in rows) {
+            val event=row.nextAt==UNPAIRED_EVENT
+            reopen(row);if(event) {row.state="calendar";row.calendarPending=true}
+            save(row)
+        }
+        reconcileLocked()
+    }}
+    private fun reopen(row:AgentAlert) {row.state="queued";row.nextAt=0;row.queuedAt=0;row.finishedAt=0}
     fun test() {
         if(testJob?.isActive==true || testSession.row!=null)return
         testJob=(owner ?: app.scope).launch {
@@ -272,12 +283,14 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
             .setContentIntent(pending).setDeleteIntent(dismissed).setCategory(NotificationCompat.CATEGORY_ALARM).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setOngoing(!ring).setSilent(!ring).setShowWhen(false)
             .apply {if(ring && nm.canUseFullScreenIntent())setFullScreenIntent(fullPending,true)}.build())
     }
-    companion object {const val RING_ID=90}
+    companion object {
+        const val RING_ID=90
+        /** nextAt of a copy that unpairing withdrew, not its computer: an open one, or one saved in Calendar. */
+        private const val UNPAIRED=-1L
+        private const val UNPAIRED_EVENT=-2L
+    }
 }
 class AgentAlertSilenceReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){c.graph.agentAlerts.silence(false)}}
-/** States repeated on every connection. The answer to a withdrawal already reports it; a
- * copy withdrawn by unpairing is not an answer and must not close the alert there. */
-internal fun alertReports(rows:List<AgentAlert>,peer:String)=rows.filter {it.peerId==peer && it.state!="withdrawn"}
 internal fun alertHeader(row:AgentAlert):String {
     val content=JsonParser.parseString(row.payload).asJsonObject
     val emoji=content["emoji"]?.asString?.trim() ?: "🔔"

@@ -547,8 +547,9 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
             app.agentAlerts.desktops.publish(phoneAuthority) {sendPhoneState(phoneAuthority,it)}
         }else null
         val alertSender=if(alertNegotiated)launch {
+            app.withBinding(sessionBinding) {if(ownsSession(phoneAuthority))app.agentAlerts.pairedAgain(sessionBinding.pcId)}
             app.agentAlerts.records.collect {rows->
-                for(row in alertReports(rows,sessionBinding.pcId))sendPhoneState(phoneAuthority,Frame.Control(Type.ALERT_STATE,app.agentAlerts.wireState(row)))
+                for(row in rows.filter {it.peerId==sessionBinding.pcId})sendPhoneState(phoneAuthority,Frame.Control(Type.ALERT_STATE,app.agentAlerts.wireState(row)))
             }
         }else null
         val ringNegotiated=mesh && CAP_RING in capabilities && p.allowRinging
