@@ -42,9 +42,10 @@
         <receiver android:name=".features.RingStopReceiver" android:exported="false"/>
         <activity android:name=".MainActivity" android:enableOnBackInvokedCallback="true" android:exported="true" android:launchMode="singleTop">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
-            <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="pneu" android:host="pair"/></intent-filter>
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
         </activity>
+        <!-- MainActivity as opened by Pneu's own notifications. -->
+        <activity-alias android:name=".NoticeActivity" android:targetActivity=".MainActivity" android:exported="false"/>
         <activity android:name=".features.ReceivedFileActionActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@style/Theme.Pneu.Translucent"/>
         <activity android:name=".features.SendClipboardActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="io.github.stantonmatt.pneu.clipboard" android:theme="@style/Theme.Pneu.Translucent"/>
         <activity android:name=".features.ShareActivity" android:label="@string/share_label" android:exported="true" android:excludeFromRecents="true" android:taskAffinity="io.github.stantonmatt.pneu.share" android:theme="@style/Theme.Pneu.Translucent">

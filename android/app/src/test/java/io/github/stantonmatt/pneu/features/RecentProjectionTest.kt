@@ -43,6 +43,12 @@ class RecentProjectionTest {
         val item=RecentProjection.items(listOf(delivery),p,emptyMap()).single()
         val recipient=item.recipients.single()
         assertEquals("Waiting",UiPresentation.recentOutcome(context,item))
+        // Back online it prepares at once, unless repeated cuts gave it a later retry.
+        val online=mapOf(a.deviceId to LinkState("Connected"))
+        for((next,copy) in listOf(0L to "Preparing",60_000L to "Waiting")) {
+            delivery.nextAttempt=next
+            assertEquals(copy,UiPresentation.recentOutcome(context,RecentProjection.items(listOf(delivery),p,online).single()))
+        }
         assertNull(UiPresentation.connectionLostFailure(context,delivery.state,delivery.error,delivery.resumable,delivery.sentBytes,delivery.size))
         assertNull(UiPresentation.connectionLostFailure(context,recipient.state,recipient.error,recipient.resumable,recipient.sent,recipient.total))
         assertNotNull(UiPresentation.connectionLostFailure(context,"failed",recipient.error,true,40,100))

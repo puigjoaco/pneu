@@ -199,7 +199,8 @@ choose **Add device**, scan the QR and confirm. Repeat to add more computers;
 the phone supports up to 16, including lost pairings. The phone can send to one
 or all eligible computers and receive files and clipboard from each.
 
-For emulator testing, scan a computer invitation or start a fresh deep link:
+Installed builds take an invitation only from the scanner. For emulator testing,
+debug builds also accept it from adb:
 
 ```sh
 $ANDROID_HOME/platform-tools/adb -s emulator-5554 shell am start -W \
@@ -209,7 +210,7 @@ $ANDROID_HOME/platform-tools/adb -s emulator-5554 shell am start -W \
 ```
 
 `10.0.2.2` is the emulator host; physical phones use PC LAN/Tailscale addresses.
-Every deep link/QR requires explicit confirmation in Pneu. An identical
+Every invitation requires explicit confirmation in Pneu. An identical
 certificate/device-ID re-scan is idempotent. A new certificate for a known device
 ID repairs only a lost pairing; otherwise Pneu asks the user to unpair it first.
 A known certificate claiming a different device ID, or the phone's own device

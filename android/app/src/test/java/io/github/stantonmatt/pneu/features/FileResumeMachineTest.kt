@@ -74,7 +74,7 @@ class FileResumeMachineTest {
         val machine=FileReceiveMachine(ReceiveBackend {ReceiveAdmission(sink=Sink())},resumeCapable=true)
         repeat(10000) {n->
             val unknown=n.toString(16).padStart(32,'0')
-            assertFalse(machine.requestCancel(unknown));machine.requestFailure(unknown)
+            assertFalse(machine.requestCancel(unknown))
         }
         assertEquals(0,machine.pendingCount)
         // A queued BEGIN is known before the file worker enters storage.

@@ -34,7 +34,7 @@ class FolderGrantLifecycleTest {
         assertEquals("Restart reconciliation",uris,queue.activeFolderUris())
         assertEquals("Live reconciliation",uris,withTimeout(5000) {queue.folderGrantChanges().first()})
     }
-    @Test(timeout=30000) fun offlineQueueDisabledConnectionLossKeepsGrantAcrossRestartAndManualRetryResumes()=runBlocking<Unit>(Dispatchers.IO) {
+    @Test(timeout=30000) fun offlineQueueDisabledConnectionLossStaysQueuedWhileEarlierFailuresKeepManualRetry()=runBlocking<Unit>(Dispatchers.IO) {
         val context=RuntimeEnvironment.getApplication()
         val file=File(context.cacheDir,"folder-grant-${randomId()}.preferences_pb")
         val owner=SupervisorJob()
@@ -49,21 +49,27 @@ class FolderGrantLifecycleTest {
         try {
             preferences.toggle("queue",false)
             app.queue.insert(folder().apply {state="sending"})
+            // Left by a version that failed interrupted sends while offline queuing was off.
+            app.queue.insert(folder().apply {peerId="earlier";state="failed";error="connection_lost";nextAttempt=Long.MAX_VALUE})
             app.recoverOutgoing()
-            val failed=app.queue.delivery("folder:test","peer")
+            val failed=app.queue.delivery("folder:test","earlier")
             assertEquals("failed",failed.state);assertEquals("connection_lost",failed.error)
             assertEquals(Long.MAX_VALUE,failed.nextAttempt)
             retained(app.queue,true)
             app.scope.cancel();app.database.close()
             app=open()
             retained(app.queue,true)
-            assertNull(QueueSchedule.choose(app.queue.pending(),0,{it.nextAttempt}).row)
-            assertTrue(app.retry("folder:test"))
-            val resumed=requireNotNull(QueueSchedule.choose(app.queue.pending(),0,{it.nextAttempt}).row)
-            assertEquals("waiting",resumed.state);assertEquals("",resumed.error)
-            assertEquals("transfer",resumed.transferId);assertEquals(167L,resumed.sentBytes)
-            assertEquals(uri,resumed.uri);retained(app.queue,true)
-            resumed.state="sent";app.queue.update(resumed)
+            for((peer,error) in listOf("peer" to "connection_lost","earlier" to "")) {
+                val resumed=requireNotNull(QueueSchedule.choose(app.queue.pending(),0,{it.nextAttempt}).row)
+                assertEquals(peer,resumed.peerId);assertEquals("waiting",resumed.state);assertEquals(error,resumed.error)
+                assertEquals("transfer",resumed.transferId);assertEquals(167L,resumed.sentBytes)
+                assertEquals(uri,resumed.uri);retained(app.queue,true)
+                resumed.state="sent";app.queue.update(resumed)
+                if(peer=="peer") {
+                    assertNull(QueueSchedule.choose(app.queue.pending(),0,{it.nextAttempt}).row)
+                    assertTrue(app.retry("folder:test"))
+                }
+            }
             retained(app.queue,false)
         }finally {
             app.scope.cancel();app.database.close();context.deleteDatabase("outgoing.db")

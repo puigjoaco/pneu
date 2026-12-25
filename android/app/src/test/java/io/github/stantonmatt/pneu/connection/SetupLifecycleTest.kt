@@ -66,6 +66,8 @@ class SetupLifecycleTest {
         assertThrows(IllegalStateException::class.java) {buffer.afterInstall(false)}
         assertThrows(IllegalArgumentException::class.java) {buffer.hold(members)}
         assertThrows(IllegalArgumentException::class.java) {buffer.hold(Frame.Control(Type.STATUS,json("paused" to true)))}
+        // Waiting alerts neither end the pairing nor take its room: the computer repeats them.
+        repeat(128) {buffer.hold(Frame.Control(Type.ALERT,json()))}
         assertEquals(5,buffer.afterInstall(true).size);assertTrue(buffer.afterInstall(true).isEmpty())
         assertThrows(IllegalArgumentException::class.java) {PairingControlBuffer(false).hold(members)}
         val oversized=members.copy(body=members.body.deepCopy().apply {addProperty("unknown","x".repeat(65536))})

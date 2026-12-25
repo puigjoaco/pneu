@@ -7,6 +7,8 @@ import io.github.stantonmatt.pneu.protocol.*
 internal class PairingControlBuffer(private val setup:Boolean) {
     private val frames=ArrayDeque<Frame.Control>()
     fun hold(frame:Frame.Control) {
+        // The computer repeats an alert every 2 s until the phone answers it.
+        if(frame.type==Type.ALERT)return
         if(frame.type==Type.MEMBERS) {
             require(setup && frames.none {it.type==Type.MEMBERS})
             require(frame.body.toString().toByteArray().size<=65536)

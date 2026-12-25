@@ -27,7 +27,8 @@ internal class AgentAlertMachine {
                 row.state in setOf("waiting_sleep","waiting_call","waiting_pc")->row.state="queued"
             }
         }
-        if(sleep || call)return null
+        // The silent handoff is for somebody closing alerts at the screen, not for the end of a call or the night.
+        if(sleep || call){handoffSilenced=false;return null}
         val pending=rows.filter {live(it) && it.state!="waiting_pc" && (it.state!="snoozed" || it.nextAt<=now)}
         var current=pending.find {key(it)==active}
         if(current==null) {

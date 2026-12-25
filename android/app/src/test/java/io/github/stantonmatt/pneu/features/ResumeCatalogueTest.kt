@@ -56,16 +56,18 @@ class ResumeCatalogueTest {
             }finally {third.close()}
         }finally {context.deleteDatabase(name)}
     }
-    @Test fun killedSenderRetainsProgressAndHonorsOfflineQueueWithoutTouchingOtherBindings()=runBlocking<Unit>(Dispatchers.IO) {
+    @Test fun killedSenderRetainsProgressAndStaysQueuedWithoutTouchingOtherBindings()=runBlocking<Unit>(Dispatchers.IO) {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),QueueDatabase::class.java).build()
         try {
             val q=db.queue()
             for(peer in listOf("a","b"))q.insert(Outgoing().apply {mediaId="item";peerId=peer;bindingGeneration=7;state="sending";resumable=true;sentBytes=17})
-            q.recoverResumable("a",7,false)
-            assertEquals("failed",q.delivery("item","a").state);assertEquals("connection_lost",q.delivery("item","a").error)
-            assertEquals(17L,q.delivery("item","a").sentBytes);assertEquals(Long.MAX_VALUE,q.delivery("item","a").nextAttempt)
+            q.recoverResumable("a",7)
             assertEquals("sending",q.delivery("item","b").state)
-            q.recoverResumable("b",7,true);assertEquals("waiting",q.delivery("item","b").state);assertEquals(0L,q.delivery("item","b").nextAttempt)
+            q.recoverResumable("b",7)
+            for(peer in listOf("a","b"))q.delivery("item",peer).let {
+                assertEquals("waiting",it.state);assertEquals("connection_lost",it.error)
+                assertEquals(17L,it.sentBytes);assertEquals(0L,it.nextAttempt)
+            }
         }finally {db.close()}
     }
 

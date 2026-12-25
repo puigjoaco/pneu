@@ -50,11 +50,15 @@ port and TXT keys `v=1`, `fp=<computer fingerprint>`. Instance name is for displ
 Android phones discover computers through this advertisement using NsdManager;
 computers do not browse mDNS. For each computer peer, the dialer tries: (1) the
 last-good LAN endpoint, (2) HELLO address hints learned from that peer, (3)
-invitation addresses, (4) Tailscale addresses. The persisted route cache keeps
+invitation addresses, (4) Tailscale addresses, (5) on phones, LAN addresses
+discovered through mDNS. The persisted route cache keeps
 last-good first, then HELLO hints before invitation fallbacks. Tailscale addresses
-always fall in the final category, even when last-good. Preserve candidate order
-within a category, trying each once before the next category. mDNS TXT is
-untrusted and cannot change a phone's stored pin.
+always fall in category 4, even when last-good. Preserve candidate order
+within a category, trying each once before the next category. mDNS answers are
+unauthenticated hints: they never delay a saved address, never displace one from
+the candidate limit, and cannot change a phone's stored pin. After a computer's LAN
+address changes, the phone therefore reaches it through Tailscale when enabled, and
+that HELLO refreshes the saved addresses; otherwise discovery finds it.
 Tailscale `100.64.0.0/10` addresses, including the planned `100.67.144.28`, route
 through the phone's Tailscale app. LAN addresses can be IPv4, IPv6 or DNS names.
 PC selects QR and mDNS advertisement addresses from the same prioritized
@@ -66,11 +70,17 @@ ordering guarantee; priority governs the selected shortlist. Local interface
 discovery failure MUST NOT prevent the TCP daemon from running.
 
 Per endpoint, TCP connect timeout is at most 5 s (1 s for secondary LAN
-hints and invitation fallbacks) and TLS handshake timeout is 10 s. A computer
+hints and invitation fallbacks, and for every LAN address of a peer last reached
+through Tailscale) and TLS handshake timeout is 10 s. A computer
 dial sweep has a fixed 30 s deadline including admission waits, DNS, TCP, TLS and
 HELLO; reaching it ends the sweep and releases the candidate's socket and permits. After all
 candidates fail or the sweep deadline expires, retry after 2, 4, 8, 16, 32, then
 60 s, with uniform ±20% jitter. Network changes and user-initiated sends MAY trigger an immediate retry.
+A phone counts these waits on the real clock, also while its processor sleeps. For ten minutes after
+starting, or after losing a link that lasted at least a minute, it may wake up for each retry and, while
+awake, retry every 15 s. A network change allows it for one minute. Otherwise it retries only when
+already awake and wakes up for it at most every 15 minutes. Signal and bandwidth updates are not
+network changes.
 Never run parallel connection races to the same peer; independent peer dial loops
 may run concurrently. Mesh trust, queues, capabilities, sessions and binding
 generations are scoped by peer device ID. Pairing a new device MUST NOT remove or
@@ -938,7 +948,8 @@ exception, also legal after a normal known-client HELLO; a second PAIR_REQUEST o
 the same connection is unexpected_message. A mismatched device ID remains
 unauthorized. A paired dialer without a pending attempt sends no PAIR_REQUEST.
 No duplicate HELLO is required. Application frames arriving during recovery must
-wait until the dialer's binding has been persisted.
+wait until the dialer's binding has been persisted. A phone may drop an ALERT that
+arrives earlier: the PC repeats it until the phone answers.
 
 ## Mesh clipboard ordering
 
@@ -1862,7 +1873,10 @@ are no longer replayed; the phone independently expires any received live alert.
 stops retrying when acknowledged as withdrawn, or when the phone reports an
 already-final done/expired outcome (the first final choice wins). Duplicate deliveries must
 return the retained state without restarting a ring or recreating an event.
-Phone states are re-sent on READY and every actual change.
+Phone states are re-sent on READY and every actual change, except `withdrawn`, which
+only answers an ALERT. Computers offer only pending alerts, so a `show` for an alert the
+phone keeps as `withdrawn`, for example after unpairing and pairing again, makes it
+pending again.
 
 The phone is authoritative: one visible cycle at a time; ring up to 60 s, wait
 5 min after that ring ends, repeat until an explicit choice or 12 h expiry.
@@ -1870,7 +1884,7 @@ Taps/keys/leaving silence just the current ring. Covered proximity ignores taps
 and screen-off. Explicit sleep beats call wait beats queue admission; DND is
 never sleep. Calls use AudioManager modes with a 3 s normal-mode settle, without
 READ_PHONE_STATE. Choice of snooze releases the slot; user-initiated handoff is
-silent, external withdrawal hands off ringing. Calendar is closed-pending,
+silent except across a call or sleep, external withdrawal hands off ringing. Calendar is closed-pending,
 never expires automatically; Done/withdraw remove its event. UI reply/presence
 routing are reserved for later work and are not implemented in this extension.
 
@@ -2106,7 +2120,10 @@ BEGIN/chunks/END (keepalives do not extend file progress). After END/text, sende
 waits at most 120 s for receipt. Receiver must produce a receipt within that
 window, or close; expensive storage must not block keepalive handling except
 while applying TCP backpressure. PING and receipt timers use monotonic time.
-On timeout close and retry all pending work.
+On timeout close and retry all pending work. An interrupted file delivery stays
+queued whatever the offline-queue setting, and resumes after reconnecting. While
+connections keep ending without the receiver's offset advancing, that delivery's
+retries back off to 60 s without delaying other deliveries.
 
 | NACK code | `retryable` | Handling |
 | --- | --- | --- |

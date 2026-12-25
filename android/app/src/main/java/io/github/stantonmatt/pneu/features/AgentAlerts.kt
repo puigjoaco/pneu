@@ -46,6 +46,7 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
     private val testSession=AgentAlertTestSession()
     private var testJob:Job?=null
     private var sleeping=false
+    @Volatile private var idle=false
     private var playingKey:String?=null
     private var notificationSignature=""
     private val proximity=object:SensorEventListener {
@@ -71,7 +72,15 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
         sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {sensors.registerListener(proximity,it,SensorManager.SENSOR_DELAY_NORMAL)}
         am.addOnModeChangedListener(context.mainExecutor,callListener)
         createChannels()
-        job=scope.launch {while(isActive){runCatching {reconcile()};delay(1000)}}
+        job=scope.launch {
+            var fullPass=0L
+            while(isActive) {
+                val now=SystemClock.elapsedRealtime()
+                // With nothing open only the sleep gate needs the tick, to notice a phone in use when the night ends.
+                runCatching {if(idle && now<fullPass)sleep.asleep() else {reconcile();fullPass=now+3_600_000}}
+                delay(1000)
+            }
+        }
     }
     fun detach() {
         job?.cancel();job=null;owner=null
@@ -105,7 +114,7 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
     private suspend fun reconcileLocked() {
         val now=System.currentTimeMillis()
         testSession.row?.let {local->
-            testSession.tick(now)
+            idle=false;testSession.tick(now)
             withContext(Dispatchers.Main.immediate) {
                 if(local.state=="ringing" && playingKey!=machine.key(local)) {
                     audio.stop();playingKey=null
@@ -127,6 +136,8 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
         for(r in rows)retryAlertCalendar(r,{AgentAlertCalendar(context).save(it,sleep.settings.getLong("calendar",-1),keepDay=true)},{AgentAlertCalendar(context).remove(it)})
         for(r in rows)if(before[machine.key(r)]!=Gson().toJson(r))save(r)
         publishRows(rows)
+        // A calendar that refuses an edit is retried by every pass, not by this tick.
+        idle=rows.none {machine.live(it) || it.waitedSleep}
         val deadlines=rows.filter {machine.live(it)}.flatMap {r->listOfNotNull(r.expiry.takeIf {it>now},r.nextAt.takeIf {it>now && r.state !in setOf("waiting_call","waiting_sleep","queued")})}.toMutableList()
         if(!sleeping && !waitingCall)deadlines.addAll(desktop.values)
         if(waitingCall && !inCall)deadlines.add(now+3000)
@@ -163,7 +174,11 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
         } else if(existing==null) {
             val ref=payload["thread_ref"]?.asString
             if(ref!=null)for(old in dao.all())if(old.peerId==peer && old.id!=id && machine.live(old) && JsonParser.parseString(old.payload).asJsonObject["thread_ref"]?.asString==ref){machine.choose(old,"withdrawn",System.currentTimeMillis());runCatching {AgentAlertCalendar(context).remove(old)};save(old)}
-        } else if(row.state !in setOf("done","withdrawn","expired") && payload["created"].asLong>=JsonParser.parseString(row.payload).asJsonObject["created"].asLong && row.payload!=payload.toString()) {
+        } else if(row.state=="withdrawn") {
+            // Computers offer only pending alerts. Unpairing here withdrew this one; pairing again brings it back.
+            row.state="queued";row.payload=payload.toString();row.expiry=payload["expiry"].asLong
+            row.receivedAt=System.currentTimeMillis();row.queuedAt=0;row.finishedAt=0
+        } else if(row.state !in setOf("done","expired") && payload["created"].asLong>=JsonParser.parseString(row.payload).asJsonObject["created"].asLong && row.payload!=payload.toString()) {
             row.payload=payload.toString();row.expiry=payload["expiry"].asLong
             if(row.state=="calendar")row.calendarPending=true
         }
@@ -260,6 +275,9 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
     companion object {const val RING_ID=90}
 }
 class AgentAlertSilenceReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){c.graph.agentAlerts.silence(false)}}
+/** States repeated on every connection. The answer to a withdrawal already reports it; a
+ * copy withdrawn by unpairing is not an answer and must not close the alert there. */
+internal fun alertReports(rows:List<AgentAlert>,peer:String)=rows.filter {it.peerId==peer && it.state!="withdrawn"}
 internal fun alertHeader(row:AgentAlert):String {
     val content=JsonParser.parseString(row.payload).asJsonObject
     val emoji=content["emoji"]?.asString?.trim() ?: "🔔"

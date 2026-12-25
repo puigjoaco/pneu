@@ -46,6 +46,12 @@ class EndpointResolutionTest {
         }
         assertTrue(cancelled)
     }
+    @Test fun deadSavedAddressesHoldUpTailscaleForOneSecondEach() {
+        val all=List(4) {Endpoint("192.168.1.${it+1}",1)}+Endpoint("100.64.0.1",1)
+        assertEquals(listOf(5000,1000,1000,1000,5000),all.map {connectMillis(all,it,null)})
+        assertEquals("The last link was at home",listOf(1000,5000,1000,1000,5000),all.map {connectMillis(all,it,all[1])})
+        assertEquals("The last link was away",listOf(1000,1000,1000,1000,5000),all.map {connectMillis(all,it,all.last())})
+    }
     @Test fun hostnameLabelsNeverBecomeTailscaleLiterals() {
         for(host in listOf("100.pc.67.144.28","100.64.name.1.2","100.64.1.2.example","100.064.1.2","100.64.1","100.128.1.2","fd7a:115c:a1e00::1"))assertFalse(host,Endpoint(host,1234).tailscale)
         for(host in listOf("100.64.1.2","100.127.255.255","::ffff:100.67.144.28","0:0:0:0:0:ffff:6443:901c","fd7a:115c:a1e0::1","FD7A:115C:A1E0:0:0:0:0:1"))assertTrue(host,Endpoint(host,1234).tailscale)

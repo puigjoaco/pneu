@@ -185,9 +185,11 @@ class ResumeTransferDeviceTest {
             withTimeout(10000) {waiting.await()}
             app.connection.stop();app.connection.awaitStopped()
             val saved=app.queue.delivery(row.mediaId,peerId)
-            assertEquals(if(queue)"waiting" else "failed",saved.state)
-            assertEquals("connection_lost",saved.error)
+            assertEquals("The offline setting only chooses recipients","waiting",saved.state)
+            assertEquals("connection_lost",saved.error);assertEquals("The first retry is immediate",0L,saved.nextAttempt)
             assertEquals("Receipt interruption must persist even sub-checkpoint files",3L,saved.sentBytes)
+            // It would resume on the next connection, in front of the next round's file.
+            app.queue.deleteOutgoing(row.mediaId)
         }
         ended.close()
     }
@@ -216,7 +218,7 @@ class ResumeTransferDeviceTest {
             fixture.sendFrame(Frame.Chunk(id,0,ByteArray(CHUNK_SIZE)))
             withTimeout(5000) {entered.await()}
             // The held chunk plus eight queued chunks saturate the worker.
-            for(n in 1..9)fixture.sendFrame(Frame.Chunk(id,n.toLong()*CHUNK_SIZE,ByteArray(CHUNK_SIZE)))
+            for(n in 1..8)fixture.sendFrame(Frame.Chunk(id,n.toLong()*CHUNK_SIZE,ByteArray(CHUNK_SIZE)))
             val hellos=fixture.hellos.get()
             fixture.sendControl(Frame.Control(Type.PING,json("nonce" to "c".repeat(16))))
             assertEquals(Type.PONG,withTimeout(5000) {controls.receive()}.type)
@@ -235,6 +237,47 @@ class ResumeTransferDeviceTest {
             withTimeout(5000) {while(app.queue.receivedFile(peerId,id)!=null)delay(20)}
             assertEquals(hellos,fixture.hellos.get())
         }finally {release.complete(Unit);app.connection.receiveChunkHookForTest {}}
+        controls.close()
+    }
+
+    @Test(timeout=90000) fun stalledStoragePausesTheReaderAndNeverDropsTheFile()=runBlocking<Unit>(Dispatchers.IO) {
+        i.uiAutomation.grantRuntimePermission(i.targetContext.packageName,Manifest.permission.ACCESS_LOCAL_NETWORK)
+        val controls=Channel<Frame.Control>(Channel.UNLIMITED)
+        val fixture=LocalPeerFixture(app,setOf("files",CAP_FILE_RESUME),handle={frame,_->
+            if(frame.type in setOf(Type.FILE_READY,Type.NACK,Type.ACK,Type.PONG)) {controls.trySend(frame);true} else false
+        });peer=fixture
+        assertTrue(app.requestPairing(fixture.invitation(peerId,"Stalled PC"),ConfirmedBinding.from(app.preferences.read())))
+        app.connection.start(app.scope)
+        withTimeout(15000) {while(!app.connection.connected(peerId))delay(20)}
+        val bytes=ByteArray(12*CHUNK_SIZE) {(it*31).toByte()};val id="7".repeat(32)
+        val meta=ReceivedMetadata(id,"stalled.bin","application/octet-stream",bytes.size.toLong(),sha256(bytes),"file",System.currentTimeMillis())
+        fun begin()=Frame.Control(Type.FILE_BEGIN,JsonParser.parseString(meta.canonical).asJsonObject.apply {addProperty("resume",true)})
+        fun send(from:Int,end:Int) {for(n in from until end)fixture.sendFrame(Frame.Chunk(id,n.toLong()*CHUNK_SIZE,bytes.copyOfRange(n*CHUNK_SIZE,(n+1)*CHUNK_SIZE)))}
+        suspend fun next()=withTimeout(10000) {controls.receive()}
+        suspend fun stalled(from:Int,end:Int,body:suspend ()->Unit) {
+            val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
+            app.connection.receiveChunkHookForTest {entered.complete(Unit);release.await()}
+            try {send(from,end);withTimeout(5000) {entered.await()};body()}
+            finally {release.complete(Unit);app.connection.receiveChunkHookForTest {}}
+        }
+        fixture.sendFrame(begin());assertEquals(0L,next().body["offset"].asLong)
+        // One held chunk, eight queued and a tenth in the reader's hands: PING waits its turn.
+        stalled(0,10) {
+            fixture.sendControl(Frame.Control(Type.PING,json("nonce" to "e".repeat(16))))
+            assertNull(withTimeoutOrNull(1000) {controls.receive()})
+        }
+        assertEquals(Type.PONG,next().type)
+        // A connection that ends during a stall keeps what storage already took.
+        withTimeout(10000) {while(app.connection.devices.value[peerId]?.incoming?.received!=10L*CHUNK_SIZE)delay(10)}
+        val hellos=fixture.hellos.get()
+        stalled(10,12) {app.connection.retry()}
+        withTimeout(15000) {while(fixture.hellos.get()==hellos || !app.connection.connected(peerId))delay(20)}
+        fixture.sendFrame(begin());val offset=next().body["offset"].asLong
+        assertTrue("Resumed at $offset",offset>=10L*CHUNK_SIZE)
+        send((offset/CHUNK_SIZE).toInt(),12);fixture.sendControl(Frame.Control(Type.FILE_END,json("transfer_id" to id)))
+        assertEquals(Type.ACK,next().type)
+        val uri=Uri.parse(app.queue.receivedFile(peerId,id).uri);published+=uri
+        assertArrayEquals(bytes,i.targetContext.contentResolver.openInputStream(uri)!!.use {it.readBytes()})
         controls.close()
     }
 }

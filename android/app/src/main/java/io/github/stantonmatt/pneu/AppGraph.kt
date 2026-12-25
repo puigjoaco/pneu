@@ -163,14 +163,14 @@ class AppGraph(val context: Context,val preferences: Preferences=Preferences(con
     fun invalidateSleeping() {scope.launch {PostCommit.maintainSuspending {preferences.toggle("neverSleeping",false)}}}
     suspend fun recoverOutgoing()=withContext(Dispatchers.IO) {queueMutex.withLock {
         queue.forgetManualSources("")
-        queue.recoverResumable("",0,preferences.read().queue)
+        queue.recoverResumable("",0)
         queue.recover();maintainTerminalLocked()
     }}
     /** A serial sender calls this only between transfers, never during its own receipt wait.
      * Preserve the other lane's active slot. Avoid no-op writes/Room wakeups when idle. */
     internal suspend fun recoverDeliveryLane(text:Boolean,binding:DeliveryBinding)=queueMutex.withLock {
         if(queue.sendingBoundLane(binding.pcId,binding.generation,text)>0) {
-            if(!text)queue.recoverResumable(binding.pcId,binding.generation,preferences.read().queue)
+            if(!text)queue.recoverResumable(binding.pcId,binding.generation)
             queue.recoverBound(binding.pcId,binding.generation,text)
         }
     }

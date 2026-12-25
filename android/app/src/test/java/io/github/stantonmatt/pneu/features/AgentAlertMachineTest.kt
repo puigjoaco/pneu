@@ -40,6 +40,15 @@ class AgentAlertMachineTest {
         m.reconcile(rows,3_600_002,false,true);assertEquals("waiting_call",a.state)
         m.reconcile(rows,3_600_003,false,false);assertEquals("ringing",a.state)
     }
+    @Test fun closingAnAlertDuringACallOrTheNightDoesNotSilenceTheNextOne() {
+        for(sleep in listOf(false,true)) {
+            val m=AgentAlertMachine();val a=alert();val b=alert("b",60_000);val rows=mutableListOf(a)
+            m.reconcile(rows,1000,false,false);assertEquals("ringing",a.state)
+            m.reconcile(rows,2000,sleep,!sleep);m.choose(a,"done",3000);m.reconcile(rows,3000,sleep,!sleep)
+            rows+=b;m.reconcile(rows,60_000,sleep,!sleep)
+            assertSame(b,m.reconcile(rows,120_000,false,false));assertEquals("ringing",b.state)
+        }
+    }
     @Test fun withdrawalAndExpiryNeverRingAgain() {
         val m=AgentAlertMachine();val a=alert();val b=alert("b",2000);val rows=listOf(a,b)
         m.reconcile(rows,3000,false,false);m.choose(a,"withdrawn",4000);m.reconcile(rows,4000,false,false);assertEquals("ringing",b.state)

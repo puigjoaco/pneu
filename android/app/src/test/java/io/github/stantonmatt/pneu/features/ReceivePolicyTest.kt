@@ -19,6 +19,7 @@ class ReceivePolicyTest {
         assertEquals("Download/Pneu/",ReceivePolicy.folder("application/pdf"))
         assertEquals("photo__name.png",ReceivePolicy.storageName("..photo\n\u202ename.png"))
         assertEquals("file",ReceivePolicy.storageName(" ... "))
+        assertEquals("name_.png",ReceivePolicy.storageName(". name\u200f.png"))
         assertFalse(ReceivePolicy.acceptsMime("image/"));assertFalse(ReceivePolicy.acceptsMime("text/plain\n"));assertTrue(ReceivePolicy.acceptsMime("application/vnd.example+json"))
     }
     @Test fun automaticSettingsAreDirectional() {

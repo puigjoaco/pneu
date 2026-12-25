@@ -60,10 +60,7 @@ internal class FileReceiveMachine(private val backend:ReceiveBackend,
         if(code=="storage_failed")ReceiveDiagnostics.warn(peerId,metadata.id,metadata.kind,phase,error)
         return code
     }
-    private class Operation {
-        @Volatile var cancelled=false
-        @Volatile var failed=false
-    }
+    private class Operation {@Volatile var cancelled=false}
     // One running operation plus the bounded receive lane's queued controls.
     private val operations=java.util.concurrent.ConcurrentHashMap<String,Operation>()
     @Synchronized fun register(id:String) {
@@ -73,7 +70,6 @@ internal class FileReceiveMachine(private val backend:ReceiveBackend,
     fun isPending(id:String)=operations.containsKey(id)
     fun isCancelled(id:String)=operations[id]?.cancelled==true
     internal val pendingCount get()=operations.size
-    fun requestFailure(id:String) {operations[id]?.failed=true}
     @Synchronized fun requestCancel(id:String):Boolean {
         val operation=operations[id] ?: return false
         if(operation.cancelled)return false
@@ -110,7 +106,7 @@ internal class FileReceiveMachine(private val backend:ReceiveBackend,
     }
     suspend fun chunk(frame:Frame.Chunk) {
         // Frames preceding CANCEL may already be queued on the file worker.
-        if(isCancelled(frame.id) || operations[frame.id]?.failed==true)return
+        if(isCancelled(frame.id))return
         val current=slot ?: throw ReceiveViolation()
         if(frame.id!=current.metadata.id || frame.offset!=current.received || frame.data.size !in 1..CHUNK_SIZE ||
             frame.data.size.toLong()>current.metadata.size-current.received)throw ReceiveViolation()
@@ -133,7 +129,6 @@ internal class FileReceiveMachine(private val backend:ReceiveBackend,
         var phase="seal"
         try {
             val result=when {
-                operations[id]?.failed==true->ReceiveReply("storage_failed")
                 // READY(size) replay has no chunks and no live digest/sink.
                 current.resumable && current.reply?.deduplicated==true->requireNotNull(current.reply)
                 current.received!=current.metadata.size->ReceiveReply("size_mismatch")

@@ -32,6 +32,13 @@ internal object RoutePolicy {
     fun active(manager:ConnectivityManager):Active =
         capabilities(manager.activeNetwork?.let(manager::getNetworkCapabilities))
 
+    /** What can open or close a route, unlike signal strength or bandwidth. */
+    fun route(network:android.net.Network,caps:NetworkCapabilities):List<Any> = listOf(network)+
+        listOf(NetworkCapabilities.NET_CAPABILITY_NOT_METERED,NetworkCapabilities.NET_CAPABILITY_VALIDATED,
+            NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED).map(caps::hasCapability)+
+        listOf(NetworkCapabilities.TRANSPORT_WIFI,NetworkCapabilities.TRANSPORT_CELLULAR,
+            NetworkCapabilities.TRANSPORT_ETHERNET,NetworkCapabilities.TRANSPORT_VPN).map(caps::hasTransport)
+
     fun capabilities(caps:NetworkCapabilities?):Active = Active(
         connectivity=Connectivity.from(caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)),
         // Presence is only used for the UI's Open Tailscale hint, never for cost.

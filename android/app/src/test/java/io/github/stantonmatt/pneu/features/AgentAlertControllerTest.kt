@@ -125,6 +125,42 @@ class AgentAlertControllerTest {
         assertTrue(withdrawn.stateSeq>updated.stateSeq)
         assertEquals(now+2,recovered.receive("pc","PC",original).observedRevision)
     }}
+    @Test fun anAlertOfferedAgainAfterPairingAgainIsPendingAgain()=runBlocking<Unit>(Dispatchers.IO) {fixture {app,_->
+        val now=System.currentTimeMillis();val id="04".repeat(16)
+        app.agentAlerts.receive("pc","PC",payload(id,now));app.agentAlerts.forget("pc")
+        val closed=app.database.agentAlerts().find("pc",id);assertEquals("withdrawn",closed.state)
+        assertTrue("Unpairing is not an answer to the computer",alertReports(app.agentAlerts.records.value,"pc").isEmpty())
+        assertEquals("withdrawn",app.agentAlerts.receive("pc","PC",payload(id,now-1)).state)
+        val again=app.agentAlerts.receive("pc","PC",payload(id,now))
+        assertEquals("ringing",again.state);assertTrue(again.stateSeq>closed.stateSeq);assertEquals(0L,again.finishedAt)
+        assertEquals(listOf(id),alertReports(app.agentAlerts.records.value,"pc").map {it.id})
+        assertEquals("withdrawn",app.agentAlerts.receive("pc","PC",payload(id,now,"withdraw")).state)
+    }}
+    @Test fun withoutOpenAlertsTheServiceLeavesTheDatabaseAloneAndStillNoticesTheEndOfTheNight()=runBlocking<Unit>(Dispatchers.IO) {fixture {app,provider->
+        val queries=java.util.concurrent.atomic.AtomicInteger()
+        val counted=androidx.room.Room.inMemoryDatabaseBuilder(app.context,QueueDatabase::class.java)
+            .setQueryCallback({sql,_->if("agent_alerts" in sql)queries.incrementAndGet()},{it.run()}).build()
+        val field=AppGraph::class.java.getDeclaredField("database").apply {isAccessible=true}
+        val original=field.get(app);field.set(app,counted)
+        val service=CoroutineScope(SupervisorJob()+Dispatchers.IO);val gate=app.agentAlerts.sleep
+        try {
+            shadowOf(app.context.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+            // A closed alert whose event cannot be removed waits for the hourly pass.
+            provider.denied=true
+            counted.agentAlerts().save(AgentAlert().apply {peerId="pc";this.id="06".repeat(16);payload=payload(this.id,1).toString();state="done";expiry=2;finishedAt=System.currentTimeMillis();eventId=1})
+            app.agentAlerts.attach(service);delay(700)
+            val settled=queries.get()
+            // The night ends while the phone is unlocked in somebody's hand and nothing is pending.
+            val minute=LocalDateTime.now().let {it.hour*60+it.minute}
+            gate.settings.edit().putInt("sleep_start",Math.floorMod(minute-120,1440)).putInt("sleep_end",Math.floorMod(minute-60,1440)).putBoolean("sleep_window",true).apply()
+            delay(2300)
+            assertTrue("The end of the night went unnoticed",gate.settings.contains("awake_cycle"))
+            assertEquals("Queries without any alert",settled,queries.get())
+            val now=System.currentTimeMillis()
+            app.agentAlerts.receive("pc","PC",payload("05".repeat(16),now));val received=queries.get()
+            delay(1500);assertTrue("An open alert needs the tick",queries.get()>received)
+        }finally {app.agentAlerts.detach();service.cancel();field.set(app,original);counted.close()}
+    }}
     @Test fun undoRetainsHighestObservedRevisionWhenAnUpdateArrivesDuringDone()=runBlocking<Unit>(Dispatchers.IO) {fixture {app,_->
         val now=System.currentTimeMillis();val id="03".repeat(16)
         val original=AgentAlert().apply {peerId="pc";this.id=id;payload=payload(id,now).toString();observedRevision=now;state="silenced";nextAt=now+300000;expiry=now+43_200_000}

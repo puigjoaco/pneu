@@ -1,33 +1,20 @@
 package io.github.stantonmatt.pneu.connection
 
-import io.github.stantonmatt.pneu.features.ReceiveDiagnostics
-import io.github.stantonmatt.pneu.features.ReceiveViolation
-import io.github.stantonmatt.pneu.protocol.Type
 import io.github.stantonmatt.pneu.protocol.Frame
 import kotlinx.coroutines.channels.Channel
-import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.sync.Semaphore
 
 /** Eight queued chunks (2 MiB); three control slots let BEGIN, END and CANCEL
- * pass a saturated stream. Payload admission never waits on storage. */
-internal class FileReceiveLane(private val failed:(String)->Unit,private val peerId:String="unknown") {
+ * pass a saturated stream. A full lane suspends the socket reader, so TCP slows
+ * the sender. It has no limit of its own: a stall past the PONG or file-progress
+ * deadline closes the connection for retry, which keeps the partial file. */
+internal class FileReceiveLane {
     private val frames=Channel<Frame>(11)
-    private val chunks=AtomicInteger()
-    private val warned=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private fun overflow(id:String,pending:Int,phase:String) {
-        if(warned.add(id))ReceiveDiagnostics.warn(peerId,id,"file",phase,
-            counts=" pending_chunks=${pending-1} chunk_limit=8 requested_chunks=1")
-        failed(id)
+    private val chunks=Semaphore(8)
+    suspend fun offer(frame:Frame) {
+        if(frame is Frame.Chunk)chunks.acquire()
+        frames.send(frame)
     }
-    fun offer(frame:Frame) {
-        if(frame is Frame.Chunk) {
-            val pending=chunks.incrementAndGet()
-            if(pending>8) {chunks.decrementAndGet();overflow(frame.id,pending,"lane_overflow");return}
-            if(frames.trySend(frame).isFailure) {chunks.decrementAndGet();overflow(frame.id,pending,"lane_insert")}
-        } else if(frames.trySend(frame).isFailure)throw ReceiveViolation()
-    }
-    suspend fun receive():Frame=frames.receive().also {
-        if(it is Frame.Chunk)chunks.decrementAndGet()
-        else if(it is Frame.Control && it.type in setOf(Type.FILE_END,Type.CANCEL))warned.remove(it.body["transfer_id"].asString)
-    }
+    suspend fun receive():Frame=frames.receive().also {if(it is Frame.Chunk)chunks.release()}
     fun close() {frames.close()}
 }

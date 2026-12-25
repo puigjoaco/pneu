@@ -38,7 +38,7 @@ internal object SetupNotifications {
         nm.createNotificationChannel(NotificationChannel(REQUEST_CHANNEL,context.getString(R.string.channel_setup_requests),NotificationManager.IMPORTANCE_HIGH))
     }
     /** Opens a page in Pneu; remove also asks to remove the device, cancel clears this notification. */
-    fun pageIntent(context:Context,page:String,remove:String?=null,cancel:String?=null)=Intent(context,MainActivity::class.java)
+    fun pageIntent(context:Context,page:String,remove:String?=null,cancel:String?=null)=noticeIntent(context)
         .setIdentifier("setup:$page:${remove.orEmpty()}:${cancel.orEmpty()}").putExtra("page",page).putExtra("remove",remove).putExtra("cancel",cancel)
         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
     private fun activity(context:Context,intent:Intent)=PendingIntent.getActivity(context,0,intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

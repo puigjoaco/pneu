@@ -40,6 +40,26 @@ data class LinkState(val status: String = "PC unreachable", val route: String = 
     fun pairingSuccess(p: Prefs) = pairing.startsWith("Paired with ") && pairingPin.isNotEmpty() && p.devices.any {it.pin==pairingPin && it.generation==pairingGeneration && !it.pairingLost} && !p.pairingLost
 }
 private class RemoteError(val code: String) : Exception(code)
+/** Away from home every saved LAN address is dead. Only the route of the last link, or the
+ * first candidate before any, may take the full wait ahead of Tailscale. */
+internal fun connectMillis(candidates:List<Endpoint>,endpoint:Endpoint,last:Endpoint?)=
+    if(endpoint.tailscale || endpoint==(last ?: candidates.first()))5000 else 1000
+/** How long an interrupted delivery waits: not at all after its first cut, then 2 s
+ * doubling to 60 s until the receiver's offset advances. Kept across sessions for the
+ * latest deliveries; a manual Retry, which changes the revision, starts over. */
+private class Interruptions {
+    private data class Cuts(val offset:Long,val count:Int)
+    private val deliveries=object:LinkedHashMap<Pair<String,Long>,Cuts>(16,.75f,true) {
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<String,Long>,Cuts>)=size>64
+    }
+    /** [offset] is where the receiver resumed the interrupted attempt, 0 if it never answered. */
+    fun waitAfter(row:Outgoing,offset:Long):Long {
+        val key=row.transferId to row.revision
+        val last=deliveries[key]?.takeIf {offset<=it.offset} ?: Cuts(offset,0)
+        deliveries[key]=last.copy(count=last.count+1)
+        return if(last.count==0)0L else minOf(60_000L,1000L shl minOf(last.count,6))
+    }
+}
 class ConnectionManager(private val app:AppGraph,private val peerPin:String?=null) {
     private fun scoped(p:Prefs)=BindingTransitions.scoped(p,peerPin)
     private fun pairingAttempt()=app.connection.attemptFor(peerPin)
@@ -60,6 +80,9 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val redial = RedialAlarm(context)
+    private var route:List<Any>?=null
+    private var lastRoute:Endpoint?=null
     private val writeWake = Channel<Unit>(Channel.CONFLATED)
     private val writes = Mutex()
     private val discovery = linkedMapOf<String, Pair<String, List<Endpoint>>>()
@@ -105,6 +128,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
     @Volatile private var filePhase:FileSendPhase?=null
     private val cancelledFiles=java.util.concurrent.ConcurrentHashMap<String,FileSendPhase>()
     @Volatile private var fileEmission:QueuedEmission?=null
+    private val interruptions=Interruptions()
     @Volatile private var receiptReady = false
     @Volatile private var textReceipt: Pair<String,CompletableDeferred<Frame.Control>>?=null
     @Volatile private var textEmission:QueuedEmission?=null
@@ -159,9 +183,11 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
         override fun onAvailable(network: Network) = retry()
         override fun onLost(network: Network) = retry()
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            // onAvailable/onLost already restart. Capability changes wake a disconnected loop.
+            // onAvailable/onLost already restart. A changed route wakes a disconnected loop;
+            // signal and bandwidth updates repeat all day and would never let it back off.
+            val changed=RoutePolicy.route(network,caps).let {next->(next!=route).also {route=next}}
             if(ready && state.value.cellular != cellular()) retry()
-            else if (!ready) wake.trySend(Unit)
+            else if (!ready && changed) wake.trySend(Unit)
         }
     }
     private fun discoveryListener(token:Long):NsdManager.DiscoveryListener=object : NsdManager.DiscoveryListener {
@@ -200,8 +226,10 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                 }
             }
             var failures = 0
+            var offline=false
+            redial.dial(RedialAlarm.RECENT)
             while (isActive) {
-                var succeeded=false
+                var succeeded=false;var readyAt=0L
                 try {
                 if(unpairing) {delay(100);continue}
                 app.reconcileDelivery()
@@ -209,7 +237,9 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                 val prefs=view.prefs;val attempt=view.attempt;val outcome=view.outcome
                 ensureDiscovery(prefs)
                 if (!BindingTransitions.mayDial(prefs,attempt)) { delay(100); continue }
-                if (!networkAllowed(prefs)) { withTimeoutOrNull(2000) { wake.receive() }; continue }
+                if (!networkAllowed(prefs)) { offline=true; if(withTimeoutOrNull(2000) { wake.receive() }!=null)redial.hold(); continue }
+                // This pass may find the network before reading the signal that announced it.
+                if(offline) {offline=false;redial.dial(60_000)}
                 val invitation = attempt?.invitation
                 val pin = invitation?.fingerprint ?: prefs.peer!!.pin
                 val endpoints = candidates(prefs)
@@ -226,9 +256,9 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                     authenticatedBinding=if(invitation==null)DeliveryBinding.from(prefs,prefs.peer?.deviceId) else null
                     state.value = LinkState("Connecting…", pairing = if (invitation != null) "Pairing…" else "")
                     try {
-                        val ssl = TlsIdentity(prefs.tlsAlias).socket(endpoint, pin, {pinnedLeafVerified=it}) { socket = it;if(it !is SSLSocket)tcpSocket=it;if(epoch!=dialEpoch.get())closeSocket(it) }
+                        val ssl = TlsIdentity(prefs.tlsAlias).socket(endpoint, pin, {pinnedLeafVerified=it}, connectMillis(endpoints,endpoint,lastRoute)) { socket = it;if(it !is SSLSocket)tcpSocket=it;if(epoch!=dialEpoch.get())closeSocket(it) }
                         if(epoch!=dialEpoch.get() || !endpointAllowed(readPrefs(),endpoint))throw java.io.IOException("Policy changed")
-                        session(ssl,endpoint,prefs,epoch,attempt,outcome) {lastIssue=null;failures=0;succeeded=true}
+                        session(ssl,endpoint,prefs,epoch,attempt,outcome) {lastIssue=null;failures=0;succeeded=true;readyAt=SystemClock.elapsedRealtime();lastRoute=endpoint;redial.linked()}
                     } catch (e: CancellationException) { throw e }
                     catch (e: RemoteError) {
                         // An authenticated READY setup peer explicitly closing is a
@@ -288,16 +318,18 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                 }
                 } catch(e:CancellationException) {throw e}
                 catch(e:Exception) {android.util.Log.w("PneuAttempt",e.javaClass.simpleName)}
-                failures=if(setupRefreshRedial.getAndSet(false)) {wake.tryReceive();0} else backoff(failures,succeeded)
+                // A link that drops as soon as it opens does not earn another wakeful spell.
+                if(readyAt>0 && SystemClock.elapsedRealtime()-readyAt>=60_000)redial.expect(RedialAlarm.RECENT)
+                failures=if(setupRefreshRedial.getAndSet(false)) {wake.tryReceive();redial.dial(60_000);0} else backoff(failures,succeeded)
             }
-            } finally {try {discoveryLease.close()}finally {runCatching {cm.unregisterNetworkCallback(callback)}}}
+            } finally {redial.stop();try {discoveryLease.close()}finally {runCatching {cm.unregisterNetworkCallback(callback)}}}
         }
     }
     private suspend fun backoff(failures:Int,succeeded:Boolean):Int {
         val seconds=listOf(2,4,8,16,32,60)[failures.coerceAtMost(5)]
-        var next=if(succeeded)0 else failures+1
-        withTimeoutOrNull((seconds*1000*Random.nextDouble(.8,1.2)).toLong()) {wake.receive();next=0}
-        return next
+        if(!redial.wait((seconds*1000*Random.nextDouble(.8,1.2)).toLong(),wake))return if(succeeded)0 else failures+1
+        redial.expect(60_000)
+        return 0
     }
     private fun publishDisconnected(status:String) {
         val mismatchPin=lastIssue?.takeIf {it.status.key==status}?.observedPin.orEmpty()
@@ -337,7 +369,8 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                     val addresses=service.hostAddresses.mapNotNull { it.hostAddress }.filter { '%' !in it }.map { Endpoint(it,service.port) }
                     if(fp != null && version == "1" && service.port in 1..65535 && addresses.isNotEmpty()) {
                         synchronized(discovery) { discovery[service.serviceName] = fp to addresses }
-                        if(!ready) wake.trySend(Unit)
+                        // Another computer on the network says nothing about this one.
+                        if(!ready && (peerPin==null || fp==peerPin)) wake.trySend(Unit)
                     }
                 }}
             }
@@ -348,14 +381,15 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
     }
     internal fun candidates(p: Prefs): List<Endpoint> {
         val invitation=pairingAttempt()?.invitation
-        val addresses = invitation?.addresses ?: p.peer?.addresses.orEmpty()
+        val (tailscale, lan) = (invitation?.addresses ?: p.peer?.addresses.orEmpty()).partition { it.tailscale }
         val pin = invitation?.fingerprint ?: p.peer?.pin
-        val lan = if (p.wifi) buildList {
-            if (invitation == null && p.lastLan.isNotEmpty()) runCatching { Endpoint.parse(p.lastLan) }.getOrNull()?.let { add(it) }
-            synchronized(discovery) { addAll(discovery.values.filter { it.first == pin }.flatMap { it.second }.filter { !it.tailscale }) }
-            addAll(addresses.filter { !it.tailscale })
-        } else emptyList()
-        return (lan + if (p.tailscale) addresses.filter { it.tailscale } else emptyList()).distinct().take(24)
+        return buildList {
+            if (p.wifi && invitation == null && p.lastLan.isNotEmpty()) runCatching { Endpoint.parse(p.lastLan) }.getOrNull()?.let { add(it) }
+            if (p.wifi) addAll(lan)
+            if (p.tailscale) addAll(tailscale)
+            // mDNS answers are unauthenticated: they never delay or push out a saved address.
+            if (p.wifi) synchronized(discovery) { addAll(discovery.values.filter { it.first == pin }.flatMap { it.second }.filter { !it.tailscale }) }
+        }.distinct().take(24)
     }
     private fun localNetworkGranted()=android.os.Build.VERSION.SDK_INT<37 || context.granted(android.Manifest.permission.ACCESS_LOCAL_NETWORK)
     private fun ensureDiscovery(p:Prefs) {
@@ -447,7 +481,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                             send(Frame.Control(Type.ERROR,json("code" to "unexpected_message")));throw RemoteError("unexpected_message")
                         }
                     }
-                    Type.CLIPBOARD,Type.STATUS,Type.PEER_SETTINGS->deferred.hold(frame)
+                    Type.CLIPBOARD,Type.STATUS,Type.PEER_SETTINGS,Type.ALERT->deferred.hold(frame)
                     Type.FILE_BEGIN,Type.FILE_END->recoveryFile(frame)
                     else->throw RemoteError("unexpected_message")
                 }
@@ -514,7 +548,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
         }else null
         val alertSender=if(alertNegotiated)launch {
             app.agentAlerts.records.collect {rows->
-                for(row in rows.filter {it.peerId==sessionBinding.pcId})sendPhoneState(phoneAuthority,Frame.Control(Type.ALERT_STATE,app.agentAlerts.wireState(row)))
+                for(row in alertReports(rows,sessionBinding.pcId))sendPhoneState(phoneAuthority,Frame.Control(Type.ALERT_STATE,app.agentAlerts.wireState(row)))
             }
         }else null
         val ringNegotiated=mesh && CAP_RING in capabilities && p.allowRinging
@@ -832,7 +866,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                 }
             }
         }
-        val fileLane=FileReceiveLane(receiver::requestFailure,peerId=sessionBinding.pcId)
+        val fileLane=FileReceiveLane()
         val incomingPhase=FileReceiveState()
         // Cleanup owns an ID only while queued/running (at most 65 IDs).
         // Keep it fenced until both the file worker and purge have retired it.
@@ -1007,6 +1041,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                 }
             }
         } finally {
+            redial.hold()
             desktopSender?.cancel()
             if(desktopNegotiated && app.agentAlerts.desktops.disconnect(phoneAuthority))app.agentAlerts.refresh()
             alertSender?.cancel();batterySender?.cancel();ringSender?.cancel();ringPolicy.cancel();closeSocket(ssl); notificationSender?.cancel(); monitor.cancel();smsSender.cancel();smsReceipt=null; sender.cancel(); textSender.cancel(); writeWatchdog.cancel();settingsSender?.cancel();membersSender?.cancel();receiveWatchdog.cancel();receiveWake.close();fileLane.close();fileWorker.cancel()
@@ -1021,7 +1056,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
     private fun readControl(ssl: SSLSocket): Frame.Control = Protocol.read(ssl.inputStream).also { require(it is Frame.Control) } as Frame.Control
     @Volatile private var activeFolderRead:Pair<String,java.util.concurrent.atomic.AtomicBoolean>?=null
     internal var openPayload:(File)->java.io.FileInputStream={it.inputStream()}
-    private suspend fun transfer(row: Outgoing,binding:DeliveryBinding,retries:RetryDeadlines):Boolean {
+    internal suspend fun transfer(row: Outgoing,binding:DeliveryBinding,retries:RetryDeadlines):Boolean {
         val file = File(row.path)
         if (!file.exists()) { row.state="failed";row.error="local_file_missing";row.nextAttempt=Long.MAX_VALUE;updateRow(row);return true }
         val folder=row.isFolder()
@@ -1035,7 +1070,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
             folderInput.read(b).also {if(it>0 && b!==buffer)b.copyInto(buffer,0,0,it)}
         }else requireNotNull(input).read(buffer,0,limit)
         val readError=if(folder)"folder_read" else "local_read"
-        var began=false;var ended=false
+        var began=false;var ended=false;var readyOffset=0L
         if(folder)activeFolderRead=row.mediaId to readCancelled
         try {
             // Register before checking durable state: a discard either reaches
@@ -1067,7 +1102,7 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
             if(early==null)SendFailures.local(readError) {
                 seek(offset)
             }
-            row.sentBytes=offset
+            row.sentBytes=offset;readyOffset=offset
             state.update {it.copy(sent=offset)}
             val buffer=ByteArray(CHUNK_SIZE)
             var durableSent=offset
@@ -1124,15 +1159,18 @@ class ConnectionManager(private val app:AppGraph,private val peerPin:String?=nul
                 awaitReceipt(requireNotNull(activeReceipt).second)
             }
             throw e
-        } catch(e:TransportFailure) {
-            if(app.queue.delivery(row.mediaId,row.peerId)?.state!="discarded") {row.state=if(!row.resumable || app.preferences.read().queue)"waiting" else "failed";row.error="connection_lost";row.nextAttempt=if(row.state=="failed")Long.MAX_VALUE else 0;runCatching {updateRow(row)}}
+        } catch(e:Exception) {
+            // The connection ended first, by I/O failure or cancellation by its session. Work
+            // that began stays queued: the offline setting only chooses recipients when sending.
+            if(row.state=="sending" && filePhase?.cancelled!=true)withContext(NonCancellable) {
+                row.state="waiting";row.error="connection_lost";row.nextAttempt=0
+                interruptions.waitAfter(row,readyOffset).let {if(it>0)retries.retryAfter(row,it)}
+                runCatching {updateRow(row)}
+            }
             throw e
         } finally {
             runCatching {input?.close();folderInput?.close()}
             if(activeFolderRead?.second===readCancelled)activeFolderRead=null
-            if(began && row.state=="sending" && filePhase?.cancelled!=true)withContext(NonCancellable) {
-                if(app.queue.delivery(row.mediaId,row.peerId)?.state!="discarded") {row.state=if(!row.resumable || app.preferences.read().queue)"waiting" else "failed";row.error="connection_lost";row.nextAttempt=if(row.state=="failed")Long.MAX_VALUE else 0;runCatching {updateRow(row)}}
-            }
             filePhase?.takeIf {it.cancelled}?.let {cancelledFiles[it.id]=it}
             filePhase=null;activeReceipt=null;receiptReady=false;fileEmission=null
             state.update {it.copy(sent=0,total=0,transferMediaId="",transferKind="",transferFileName="")}

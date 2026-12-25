@@ -31,7 +31,7 @@ internal object ReceivePolicy {
         return if(!disabled)null else if(mesh)ReceiveReply("unsupported_kind") else ReceiveReply()
     }
     fun storageName(value:String):String {
-        val clean=value.map {if(it.isISOControl() || it in "/\\" || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069')'_' else it}.joinToString("").trim().trimStart('.')
+        val clean=value.map {if(it.isISOControl() || it in "/\\\u061c\u200e\u200f" || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069')'_' else it}.joinToString("").trim().trimStart {it=='.' || it.isWhitespace()}
         return clean.ifBlank {"file"}
     }
     fun folder(mime:String)=when {mime.startsWith("image/",ignoreCase=true)->"Pictures/Pneu/";mime.startsWith("video/",ignoreCase=true)->"Movies/Pneu/";else->"Download/Pneu/"}

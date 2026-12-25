@@ -61,6 +61,14 @@ import kotlinx.coroutines.*
 import java.text.SimpleDateFormat
 import java.util.*
 
+private const val NOTICE="io.github.stantonmatt.pneu.NoticeActivity"
+/** MainActivity through its private alias, which other apps cannot start. */
+internal fun noticeIntent(context:Context)=Intent().setClassName(context,NOTICE)
+internal fun Intent.fromPneuNotice()=component?.className==NOTICE
+/** Installed builds take an invitation only from the scanner; test builds also from adb. */
+internal fun Intent.pairingLink(testBuild:Boolean=BuildConfig.DEBUG):String? =
+    data?.toString()?.takeIf {testBuild && action==Intent.ACTION_VIEW}
+
 class MainActivity : ComponentActivity() {
     private var requestedScreen by mutableStateOf<String?>(null)
     private var refresh by mutableIntStateOf(0)
@@ -78,11 +86,12 @@ class MainActivity : ComponentActivity() {
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleIntent(intent) }
     private fun handleIntent(intent: Intent) {
-        if(intent.action==Intent.ACTION_VIEW && intent.data!=null) {pairingCandidate=intent.data.toString()}
+        intent.pairingLink()?.let {pairingCandidate=it}
         if(intent.getBooleanExtra("home",false) || intent.action=="android.service.quicksettings.action.QS_TILE_PREFERENCES")requestedScreen="home"
         if(intent.getBooleanExtra("permissions",false)) requestedScreen="permissions"
         if(intent.getBooleanExtra("pair",false)) requestedScreen="pair"
         // Joined notifications open a device page, and Remove asks there.
+        if(!intent.fromPneuNotice())return
         intent.getStringExtra("page")?.takeIf {it.startsWith(DEVICE) || it.startsWith(MEMBER)}?.let {requestedScreen=it}
         intent.getStringExtra("remove")?.let {requestedRemove=it}
         intent.getStringExtra("cancel")?.let {getSystemService(android.app.NotificationManager::class.java).cancel(it,0)}

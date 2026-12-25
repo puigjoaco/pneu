@@ -59,8 +59,8 @@ class TlsIdentity(private val alias: String, create:Boolean=false) {
         override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?) = null
         override fun chooseServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, socket: Socket?) = null
     }
-    fun socket(endpoint: Endpoint, pin: String, pinnedLeafVerified: (Boolean) -> Unit = {}, register: (Socket) -> Unit): SSLSocket =
-        socketWithResolver(endpoint,pin,pinnedLeafVerified,register) {budget,cancelled->
+    fun socket(endpoint: Endpoint, pin: String, pinnedLeafVerified: (Boolean) -> Unit = {}, connectMillis: Int = 5000, register: (Socket) -> Unit): SSLSocket =
+        socketWithResolver(endpoint,pin,pinnedLeafVerified,register,connectMillis) {budget,cancelled->
             Endpoint.literalAddress(endpoint.host)?.let {listOf(it)} ?: EndpointResolution.await(budget,cancelled) {complete->
                 val signal=android.os.CancellationSignal()
                 android.net.DnsResolver.getInstance().query(null,endpoint.host,android.net.DnsResolver.FLAG_EMPTY,deadlines,signal,
@@ -72,7 +72,7 @@ class TlsIdentity(private val alias: String, create:Boolean=false) {
             }
         }
     /** Injectable resolution for tests; pin and platform TLS verification remain mandatory. */
-    internal fun socketWithResolver(endpoint:Endpoint,pin:String,pinnedLeafVerified:(Boolean)->Unit={},register:(Socket)->Unit,
+    internal fun socketWithResolver(endpoint:Endpoint,pin:String,pinnedLeafVerified:(Boolean)->Unit={},register:(Socket)->Unit,connectMillis:Int=5000,
                                     resolve:(DialBudget,()->Boolean)->List<java.net.InetAddress>):SSLSocket {
         val context = SSLContext.getInstance("TLSv1.3").apply {
             init(arrayOf(keyManager), arrayOf(PinnedTrustManager(pin) {pinnedLeafVerified(true)}), SecureRandom())
@@ -81,7 +81,7 @@ class TlsIdentity(private val alias: String, create:Boolean=false) {
         val resolving=Socket();register(resolving)
         val addresses=try {resolve(connectBudget) {resolving.isClosed}} finally {resolving.close()}
         return EndpointDialer.authenticate(addresses,endpoint.port,endpointBudget,
-            {pinnedLeafVerified(false);register(it)},maxConnect=5000) {tcp->
+            {pinnedLeafVerified(false);register(it)},maxConnect=connectMillis) {tcp->
             val ssl = context.socketFactory.createSocket(tcp, endpoint.host, endpoint.port, true) as SSLSocket
             register(ssl); ssl.enabledProtocols = arrayOf("TLSv1.3"); ssl.useClientMode = true
             if (SSLSockets.isSupportedSocket(ssl)) SSLSockets.setUseSessionTickets(ssl, false)

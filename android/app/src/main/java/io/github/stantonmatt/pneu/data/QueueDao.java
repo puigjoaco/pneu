@@ -132,8 +132,8 @@ import kotlinx.coroutines.flow.Flow;
     // every selected artifact carries its complete frozen recipient set.
     @Query("SELECT * FROM outgoing WHERE mediaId IN (SELECT mediaId FROM outgoing GROUP BY mediaId HAVING SUM(CASE WHEN state IN ('waiting','sending','failed','sent') THEN 1 ELSE 0 END)>0 ORDER BY MIN(CASE WHEN state='sending' THEN 0 WHEN state IN ('waiting','failed') THEN 1 ELSE 2 END), CASE WHEN SUM(CASE WHEN state IN ('waiting','sending','failed') THEN 1 ELSE 0 END)>0 THEN MIN(orderId) ELSE -MAX(orderId) END,mediaId LIMIT 50) ORDER BY orderId,mediaId,peerId") Flow<List<Outgoing>> recentDeliveries();
     @Query("SELECT COUNT(DISTINCT mediaId) FROM outgoing WHERE state='waiting'") Flow<Integer> waitingCount();
-    @Query("UPDATE deliveries SET state=CASE WHEN :offline THEN 'waiting' ELSE 'failed' END,error='connection_lost',nextAttempt=CASE WHEN :offline THEN 0 ELSE 9223372036854775807 END WHERE state='sending' AND resumable=1 AND (:peer='' OR (peerId=:peer AND bindingGeneration=:generation))")
-    void recoverResumable(String peer,long generation,boolean offline);
+    @Query("UPDATE deliveries SET state='waiting',error='connection_lost',nextAttempt=0 WHERE state='sending' AND resumable=1 AND (:peer='' OR (peerId=:peer AND bindingGeneration=:generation))")
+    void recoverResumable(String peer,long generation);
     @Query("UPDATE deliveries SET state='waiting' WHERE state='sending'") void recoverSending();
     @Query("SELECT COUNT(*) FROM outgoing WHERE state='sending' AND (kind='text')=:text") int sendingInLane(boolean text);
     @Query("UPDATE deliveries SET state='waiting' WHERE state='sending' AND mediaId IN (SELECT mediaId FROM artifacts WHERE (kind='text')=:text)") void recoverSendingLane(boolean text);
