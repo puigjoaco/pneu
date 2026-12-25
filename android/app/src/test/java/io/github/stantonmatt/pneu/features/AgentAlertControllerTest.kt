@@ -36,7 +36,8 @@ class AgentAlertControllerTest {
         override fun query(uri:Uri,projection:Array<out String>?,selection:String?,args:Array<out String>?,order:String?):android.database.Cursor {
             if(denied)throw SecurityException("Permission revoked")
             val columns=projection ?: arrayOf(E._ID)
-            return MatrixCursor(columns).apply {event?.let {value->addRow(columns.map {if(it==E._ID)1L else value.get(it)}.toTypedArray())}}
+            val found=event?.takeIf {args==null || it.getAsString(E.CUSTOM_APP_URI) in args}
+            return MatrixCursor(columns).apply {found?.let {value->addRow(columns.map {if(it==E._ID)1L else value.get(it)}.toTypedArray())}}
         }
         override fun insert(uri:Uri,values:ContentValues?):Uri {if(denied)throw SecurityException();event=ContentValues(values);return ContentUris.withAppendedId(uri,1)}
         override fun update(uri:Uri,values:ContentValues?,s:String?,a:Array<out String>?):Int {if(denied)throw SecurityException();event=ContentValues(values);return 1}
@@ -140,14 +141,23 @@ class AgentAlertControllerTest {
         for(id in listOf(open,withdrawn,saved))app.agentAlerts.receive("pc","PC",payload(id,now))
         app.agentAlerts.receive("pc","PC",payload(withdrawn,now,"withdraw"))
         assertTrue(app.agentAlerts.choose(row(saved),"calendar",calendarId=1));val received=row(open).receivedAt
-        app.agentAlerts.forget("pc");assertNull(provider.event)
+        app.agentAlerts.forget("pc")
+        assertEquals("The reminder is in the user's calendar","calendar",row(saved).state);assertNotNull(provider.event)
         app.agentAlerts.pairedAgain("other");val before=row(open);assertEquals("withdrawn",before.state)
         app.agentAlerts.pairedAgain("pc")
         assertEquals("ringing",row(open).state);assertTrue(row(open).stateSeq>before.stateSeq)
         assertEquals(0L,row(open).finishedAt);assertEquals(received,row(open).receivedAt)
         assertEquals("Only its computer withdrew this one","withdrawn",row(withdrawn).state)
-        assertEquals("An answered alert must not ring again","calendar",row(saved).state);assertFalse(row(saved).calendarPending)
-        assertEquals("Its event returns on the same day",java.time.LocalDate.parse(row(saved).calendarDay).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli(),provider.event?.getAsLong(E.DTSTART))
+        assertEquals("An answered alert must not ring again","calendar",row(saved).state);assertNotNull(provider.event)
+    }}
+    @Test fun unpairingKeepsTheEventOfAnAlertReopenedWithLater()=runBlocking<Unit>(Dispatchers.IO) {fixture {app,provider->
+        val now=System.currentTimeMillis();val id="0a".repeat(16)
+        fun row()=app.database.agentAlerts().find("pc",id)
+        app.agentAlerts.receive("pc","PC",payload(id,now))
+        assertTrue(app.agentAlerts.choose(row(),"calendar",calendarId=1));assertTrue(app.agentAlerts.choose(row(),"snoozed",30))
+        app.agentAlerts.forget("pc");assertEquals("withdrawn",row().state);assertNotNull(provider.event)
+        app.agentAlerts.pairedAgain("pc");assertEquals("ringing",row().state)
+        assertTrue(app.agentAlerts.choose(row(),"done"));assertNull(provider.event)
     }}
     @Test fun withoutOpenAlertsTheServiceLeavesTheDatabaseAloneAndStillNoticesTheEndOfTheNight()=runBlocking<Unit>(Dispatchers.IO) {fixture {app,provider->
         val queries=java.util.concurrent.atomic.AtomicInteger()

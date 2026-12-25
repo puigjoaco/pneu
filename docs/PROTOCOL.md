@@ -1874,9 +1874,9 @@ stops retrying when acknowledged as withdrawn, or when the phone reports an
 already-final done/expired outcome (the first final choice wins). Duplicate deliveries must
 return the retained state without restarting a ring or recreating an event.
 Phone states are re-sent on READY and every actual change. Unpairing withdraws the
-phone's copies, and pairing the same computer again brings them back: open ones are pending
-again and Calendar ones recreate their event. Computers offer only pending alerts, so a
-`show` for an alert the phone keeps as `withdrawn` makes it pending again too.
+phone's open copies, and pairing the same computer again makes them pending again. Calendar
+ones stay, and unpairing never removes a saved event. Computers offer only pending alerts,
+so a `show` for an alert the phone keeps as `withdrawn` makes it pending again too.
 
 The phone is authoritative: one visible cycle at a time; ring up to 60 s, wait
 5 min after that ring ends, repeat until an explicit choice or 12 h expiry.

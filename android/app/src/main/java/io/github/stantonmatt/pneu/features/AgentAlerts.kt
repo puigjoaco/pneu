@@ -224,21 +224,18 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
         if(previous.state=="calendar"){restored.eventId=0;restored.calendarDay=AgentAlertCalendar(context).save(restored,sleep.settings.getLong("calendar",-1),keepDay=true)}
         save(restored);reconcileLocked()
     }}
+    /** Unpairing withdraws the open copies. An event saved in Calendar is the user's reminder and stays. */
     suspend fun forget(peer:String)=withContext(Dispatchers.IO){lock.withLock {
-        val rows=dao.all().filter {it.peerId==peer && it.state !in setOf("done","withdrawn","expired")}
+        val rows=dao.all().filter {it.peerId==peer && it.state !in setOf("done","withdrawn","expired","calendar")}
         if(rows.isEmpty())return@withLock
-        for(row in rows){row.nextAt=if(row.state=="calendar")UNPAIRED_EVENT else UNPAIRED;row.state="withdrawn";row.calendarPending=false;runCatching {AgentAlertCalendar(context).remove(row)};save(row)}
+        for(row in rows){row.state="withdrawn";row.nextAt=UNPAIRED;row.calendarPending=false;row.eventId=0;save(row)}
         reconcileLocked()
     }}
     /** The pairing is back, and so is what unpairing withdrew here, unless its computer withdraws it. */
     suspend fun pairedAgain(peer:String)=withContext(Dispatchers.IO){lock.withLock {
-        val rows=dao.all().filter {it.peerId==peer && it.state=="withdrawn" && it.nextAt in setOf(UNPAIRED,UNPAIRED_EVENT)}
+        val rows=dao.all().filter {it.peerId==peer && it.state=="withdrawn" && it.nextAt==UNPAIRED}
         if(rows.isEmpty())return@withLock
-        for(row in rows) {
-            val event=row.nextAt==UNPAIRED_EVENT
-            reopen(row);if(event) {row.state="calendar";row.calendarPending=true}
-            save(row)
-        }
+        for(row in rows){reopen(row);save(row)}
         reconcileLocked()
     }}
     private fun reopen(row:AgentAlert) {row.state="queued";row.nextAt=0;row.queuedAt=0;row.finishedAt=0}
@@ -285,9 +282,8 @@ class AgentAlerts(private val context:Context,private val app:AppGraph=context.g
     }
     companion object {
         const val RING_ID=90
-        /** nextAt of a copy that unpairing withdrew, not its computer: an open one, or one saved in Calendar. */
+        /** nextAt of a copy that unpairing withdrew, not its computer. */
         private const val UNPAIRED=-1L
-        private const val UNPAIRED_EVENT=-2L
     }
 }
 class AgentAlertSilenceReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){c.graph.agentAlerts.silence(false)}}
