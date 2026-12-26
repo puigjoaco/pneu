@@ -34,6 +34,7 @@ import java.time.Duration
 class RedialTest {
     private val context=RuntimeEnvironment.getApplication()
     private val alarms=shadowOf(context.getSystemService(AlarmManager::class.java))
+    private lateinit var manager:ConnectionManager
     private fun dials()=ShadowLog.getLogsForTag("PneuConnection").size
     private suspend fun until(what:String,condition:()->Boolean)=
         assertNotNull(what,withTimeoutOrNull(8000) {while(!condition())delay(10);true})
@@ -44,7 +45,7 @@ class RedialTest {
         val graph=AppGraph(context,prefs,CoroutineScope(SupervisorJob()+StandardTestDispatcher()))
         val network=context.getSystemService(ConnectivityManager::class.java)
         val peer=Peer("PC","b".repeat(64),"b".repeat(32),listOf(Endpoint("100.64.0.1",1)),generation=7)
-        val manager=ConnectionManager(graph,peer.pin)
+        manager=ConnectionManager(graph,peer.pin)
         try {
             prefs.edit {p->
                 p[stringPreferencesKey("deviceId")]="a".repeat(32);p[booleanPreferencesKey("wifi")]=false
@@ -108,8 +109,10 @@ class RedialTest {
         assertTrue(ShadowPowerManager.getLatestWakeLock().isHeld)
     }
     @Test fun theDialThatFindsANetworkByItselfCannotEither()=unreachable(online=false) {network->
-        until("No alarm at the start") {armed().isNotEmpty()}
-        // Later the alarm and the lock of the start are gone, and nothing announces the network.
+        until("Never offline") {manager.state.value.status=="No network"}
+        // Without the callback nothing announces the network; the pass that finds it is on its own.
+        network.unregisterNetworkCallback(shadowOf(network).networkCallbacks.single())
+        // By then the alarm and the lock of the start are gone.
         context.getSystemService(AlarmManager::class.java).cancel(requireNotNull(alarms.scheduledAlarms.single().onAlarmListener))
         val lock=ShadowPowerManager.getLatestWakeLock();lock.release();val held=shadowOf(lock).timesHeld
         shadowOf(network).setDefaultNetworkActive(true)
